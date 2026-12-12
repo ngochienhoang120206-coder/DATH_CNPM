@@ -381,6 +381,7 @@ model reports {
   course_id   String?        @db.Uuid
   reason      String
   status      reports_status @default(pending)
+  resolved_by String?        @db.Uuid
   deletedBy   String?        @db.Uuid
   isDeleted   Boolean?       @default(false)
   deletedAt   DateTime?      @db.Timestamptz(6)

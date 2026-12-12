@@ -1,9 +1,17 @@
 const prisma = require('../config/db');
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const createError = (message, statusCode = 400) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
+};
+
+const assertValidUuid = (id, label = 'Resource') => {
+  if (!id || !UUID_REGEX.test(String(id))) {
+    throw createError(`${label} not found`, 404);
+  }
 };
 
 const sanitizeText = (input = '') =>
@@ -53,6 +61,8 @@ const attachUsers = async (items, userKey = 'user_id', targetField = 'user') => 
 };
 
 exports.getLessonComments = async (lessonId) => {
+  assertValidUuid(lessonId, 'Lesson');
+
   const lesson = await prisma.lessons.findFirst({
     where: { id: lessonId, isDeleted: false }
   });
@@ -84,18 +94,23 @@ exports.getLessonComments = async (lessonId) => {
 };
 
 exports.createLessonComment = async (lessonId, user, payload = {}) => {
+  assertValidUuid(lessonId, 'Lesson');
+
   const content = sanitizeText(payload.content);
   const parentId = payload.parent_id || payload.parentId || null;
 
   if (!content) throw createError('Comment content is required', 400);
 
   const lesson = await prisma.lessons.findFirst({
-    where: { id: lessonId, isDeleted: false }
+    where: { id: lessonId, isDeleted: false },
+    include: { chapter: { select: { course_id: true } } }
   });
   if (!lesson) throw createError('Lesson not found', 404);
 
+  let parentComment = null;
   if (parentId) {
-    const parentComment = await prisma.comments.findFirst({
+    assertValidUuid(parentId, 'Parent comment');
+    parentComment = await prisma.comments.findFirst({
       where: { id: parentId, lesson_id: lessonId, isDeleted: false }
     });
     if (!parentComment) throw createError('Parent comment not found', 404);
@@ -110,11 +125,27 @@ exports.createLessonComment = async (lessonId, user, payload = {}) => {
     }
   });
 
+  if (parentComment && parentComment.user_id !== user.id) {
+    await prisma.notifications
+      .create({
+        data: {
+          user_id: parentComment.user_id,
+          type: 'system',
+          message: `${user.fullName || user.full_name || 'Someone'} replied to your comment in "${lesson.title}".`,
+          link: lesson.chapter?.course_id ? `/learn/${lesson.chapter.course_id}` : null,
+          is_read: false
+        }
+      })
+      .catch(() => {});
+  }
+
   const [enriched] = await attachUsers([created], 'user_id', 'user');
   return { ...enriched, replies: [] };
 };
 
 exports.deleteComment = async (commentId, user) => {
+  assertValidUuid(commentId, 'Comment');
+
   const comment = await prisma.comments.findFirst({
     where: { id: commentId, isDeleted: false }
   });
@@ -141,7 +172,7 @@ exports.deleteComment = async (commentId, user) => {
           action: 'DELETE_COMMENT',
           target_type: 'comment',
           target_id: commentId,
-          details: { lesson_id: comment.lesson_id, author_id: comment.user_id }
+          detail: { lesson_id: comment.lesson_id, author_id: comment.user_id }
         }
       });
     }
@@ -168,6 +199,7 @@ exports.createReport = async (userId, payload = {}) => {
   }
 
   if (commentId) {
+    assertValidUuid(commentId, 'Reported comment');
     const comment = await prisma.comments.findFirst({
       where: { id: commentId, isDeleted: false }
     });
@@ -175,6 +207,7 @@ exports.createReport = async (userId, payload = {}) => {
   }
 
   if (courseId) {
+    assertValidUuid(courseId, 'Reported course');
     const course = await prisma.courses.findFirst({
       where: { id: courseId, isDeleted: false }
     });
@@ -194,7 +227,7 @@ exports.createReport = async (userId, payload = {}) => {
 
 exports.getUserNotifications = async (userId) => {
   const items = await prisma.notifications.findMany({
-    where: { user_id: userId, isDeleted: false },
+    where: { user_id: userId },
     orderBy: { createdAt: 'desc' },
     take: 50
   });
@@ -204,8 +237,10 @@ exports.getUserNotifications = async (userId) => {
 };
 
 exports.markNotificationRead = async (notificationId, userId) => {
+  assertValidUuid(notificationId, 'Notification');
+
   const notification = await prisma.notifications.findFirst({
-    where: { id: notificationId, user_id: userId, isDeleted: false }
+    where: { id: notificationId, user_id: userId }
   });
   if (!notification) throw createError('Notification not found', 404);
 
@@ -217,13 +252,15 @@ exports.markNotificationRead = async (notificationId, userId) => {
 
 exports.markAllNotificationsRead = async (userId) => {
   await prisma.notifications.updateMany({
-    where: { user_id: userId, is_read: false, isDeleted: false },
+    where: { user_id: userId, is_read: false },
     data: { is_read: true }
   });
   return { updated: true };
 };
 
 exports.getCourseReviews = async (courseId) => {
+  assertValidUuid(courseId, 'Course');
+
   const rawReviews = await prisma.reviews.findMany({
     where: { course_id: courseId, isDeleted: false },
     orderBy: { createdAt: 'desc' }
@@ -232,6 +269,8 @@ exports.getCourseReviews = async (courseId) => {
 };
 
 exports.upsertCourseReview = async (courseId, userId, payload = {}) => {
+  assertValidUuid(courseId, 'Course');
+
   const rating = Number(payload.rating);
   const comment = sanitizeText(payload.comment || '');
 
@@ -372,7 +411,9 @@ exports.listAdminUsers = async (query = {}) => {
   const { search, status, role } = query;
   const where = { isDeleted: false };
 
-  if (status) where.status = status;
+  if (status && ['active', 'banned'].includes(status)) {
+    where.status = status;
+  }
   if (role) where.role = { name: role };
   if (search) {
     where.OR = [
@@ -404,12 +445,14 @@ exports.listAdminUsers = async (query = {}) => {
 };
 
 exports.updateUserStatus = async (adminId, targetUserId, payload = {}) => {
+  assertValidUuid(targetUserId, 'Target user');
+
   let status = payload.status;
   if (!status && typeof payload.isActive === 'boolean') {
     status = payload.isActive ? 'active' : 'banned';
   }
 
-  const allowedStatuses = ['active', 'banned', 'inactive'];
+  const allowedStatuses = ['active', 'banned'];
   if (!allowedStatuses.includes(status)) {
     throw createError(`Invalid status. Must be one of: ${allowedStatuses.join(', ')}`, 400);
   }
@@ -439,10 +482,10 @@ exports.updateUserStatus = async (adminId, targetUserId, payload = {}) => {
     await tx.admin_logs.create({
       data: {
         admin_id: adminId,
-        action: status === 'banned' ? 'BAN_USER' : 'UPDATE_USER_STATUS',
+        action: status === 'banned' ? 'BAN_USER' : 'UNBAN_USER',
         target_type: 'user',
         target_id: targetUserId,
-        details: {
+        detail: {
           email: targetUser.email,
           previousStatus: targetUser.status,
           newStatus: status
@@ -469,6 +512,8 @@ exports.listAdminCourses = async () => {
 };
 
 exports.adminUpdateCourseStatus = async (adminId, courseId, payload = {}) => {
+  assertValidUuid(courseId, 'Course');
+
   const course = await prisma.courses.findFirst({
     where: { id: courseId, isDeleted: false }
   });
@@ -496,7 +541,7 @@ exports.adminUpdateCourseStatus = async (adminId, courseId, payload = {}) => {
         action: isPublished ? 'PUBLISH_COURSE' : 'UNPUBLISH_COURSE',
         target_type: 'course',
         target_id: courseId,
-        details: { title: course.title, is_published: isPublished }
+        detail: { title: course.title, is_published: isPublished }
       }
     });
 
@@ -505,6 +550,8 @@ exports.adminUpdateCourseStatus = async (adminId, courseId, payload = {}) => {
 };
 
 exports.adminDeleteCourse = async (adminId, courseId) => {
+  assertValidUuid(courseId, 'Course');
+
   const course = await prisma.courses.findFirst({
     where: { id: courseId, isDeleted: false }
   });
@@ -527,7 +574,7 @@ exports.adminDeleteCourse = async (adminId, courseId) => {
         action: 'DELETE_COURSE',
         target_type: 'course',
         target_id: courseId,
-        details: { title: course.title, instructor_id: course.instructor_id }
+        detail: { title: course.title, instructor_id: course.instructor_id }
       }
     });
   });
@@ -537,20 +584,33 @@ exports.adminDeleteCourse = async (adminId, courseId) => {
 
 exports.listAdminReports = async (query = {}) => {
   const where = { isDeleted: false };
-  if (query.status) where.status = query.status;
+  if (query.status) {
+    const normalized = query.status === 'dismissed' ? 'rejected' : query.status;
+    if (['pending', 'resolved', 'rejected'].includes(normalized)) {
+      where.status = normalized;
+    }
+  }
 
   const rawReports = await prisma.reports.findMany({
     where,
-    orderBy: { createdAt: 'desc' }
+    orderBy: { createdAt: 'desc' },
+    include: {
+      comment: { select: { id: true, content: true } },
+      course: { select: { id: true, title: true } }
+    }
   });
 
   return attachUsers(rawReports, 'reporter_id', 'reporter');
 };
 
 exports.resolveAdminReport = async (adminId, reportId, payload = {}) => {
-  const status = payload.status || 'resolved';
-  if (!['pending', 'resolved', 'dismissed'].includes(status)) {
-    throw createError('Invalid report status', 400);
+  assertValidUuid(reportId, 'Report');
+
+  const rawStatus = payload.status || 'resolved';
+  const status = rawStatus === 'dismissed' ? 'rejected' : rawStatus;
+
+  if (!['pending', 'resolved', 'rejected'].includes(status)) {
+    throw createError('Invalid report status. Must be pending, resolved, or rejected', 400);
   }
 
   const report = await prisma.reports.findFirst({
@@ -561,7 +621,10 @@ exports.resolveAdminReport = async (adminId, reportId, payload = {}) => {
   return prisma.$transaction(async (tx) => {
     const updated = await tx.reports.update({
       where: { id: reportId },
-      data: { status, resolved_by: adminId }
+      data: {
+        status,
+        resolved_by: status === 'pending' ? null : adminId
+      }
     });
 
     await tx.admin_logs.create({
@@ -570,7 +633,11 @@ exports.resolveAdminReport = async (adminId, reportId, payload = {}) => {
         action: 'RESOLVE_REPORT',
         target_type: 'report',
         target_id: reportId,
-        details: { previousStatus: report.status, newStatus: status, reason: report.reason }
+        detail: {
+          previousStatus: report.status,
+          newStatus: status,
+          reason: report.reason
+        }
       }
     });
 
@@ -579,12 +646,15 @@ exports.resolveAdminReport = async (adminId, reportId, payload = {}) => {
 };
 
 exports.getAdminLogs = async (query = {}) => {
-  const limit = Math.min(Number(query.limit) || 100, 200);
+  const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 200);
   const rawLogs = await prisma.admin_logs.findMany({
-    where: { isDeleted: false },
     orderBy: { createdAt: 'desc' },
     take: limit
   });
 
-  return attachUsers(rawLogs, 'admin_id', 'admin');
+  const logsWithAdmin = await attachUsers(rawLogs, 'admin_id', 'admin');
+  return logsWithAdmin.map((log) => ({
+    ...log,
+    details: log.detail
+  }));
 };
