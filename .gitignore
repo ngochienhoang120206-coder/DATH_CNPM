@@ -25,4 +25,9 @@ Thumbs.db
 # Test & coverage
 coverage/
 playwright-report/
-test-results/
+test-results
+
+# Playwright E2E artifacts
+frontend/playwright-report/
+frontend/test-results/
+frontend/e2e-results/

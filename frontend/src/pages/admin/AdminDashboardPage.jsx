@@ -104,6 +104,27 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleToggleCoursePublish = async (course) => {
+    const nextPublished = !course.is_published;
+    try {
+      await api.put(`/admin/courses/${course.id}/status`, { is_published: nextPublished });
+      showNotice(
+        'success',
+        `Course "${course.title}" ${nextPublished ? 'published' : 'unpublished'} and logged in admin_logs.`
+      );
+      const [coursesRes, statsRes, logsRes] = await Promise.all([
+        api.get('/admin/courses'),
+        api.get('/admin/stats'),
+        api.get('/admin/logs')
+      ]);
+      setCourses(coursesRes.data?.data || []);
+      setStats(statsRes.data?.data || {});
+      setLogs(logsRes.data?.data || []);
+    } catch (err) {
+      showNotice('error', err.response?.data?.message || 'Failed to update course status.');
+    }
+  };
+
   const handleDeleteCourse = async (courseId, title) => {
     try {
       await api.delete(`/admin/courses/${courseId}`);
@@ -498,16 +519,31 @@ export default function AdminDashboardPage() {
                         <h4 className="text-sm font-bold text-white">{c.title}</h4>
                         <p className="text-xs text-slate-400">
                           Instructor: {c.instructor?.fullName || c.instructor?.email || 'Instructor'} •{' '}
-                          {c.is_published ? 'Published' : 'Draft'}
+                          <span
+                            className={
+                              c.is_published ? 'text-emerald-400 font-semibold' : 'text-amber-400'
+                            }
+                          >
+                            {c.is_published ? 'Published' : 'Draft'}
+                          </span>
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCourse(c.id, c.title)}
-                        className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
-                      >
-                        Soft-Delete Course
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCoursePublish(c)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"
+                        >
+                          {c.is_published ? 'Unpublish' : 'Publish'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCourse(c.id, c.title)}
+                          className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
+                        >
+                          Soft-Delete Course
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -535,6 +571,8 @@ export default function AdminDashboardPage() {
                           className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                             rep.status === 'pending'
                               ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                              : rep.status === 'rejected'
+                              ? 'bg-slate-800 text-slate-300 border border-slate-600'
                               : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
                           }`}
                         >
@@ -543,6 +581,16 @@ export default function AdminDashboardPage() {
                         <p className="text-xs font-bold text-white mt-1">
                           Reason: {rep.reason}
                         </p>
+                        {rep.comment?.content && (
+                          <p className="text-[11px] text-slate-300">
+                            Comment: “{rep.comment.content}”
+                          </p>
+                        )}
+                        {rep.course?.title && (
+                          <p className="text-[11px] text-slate-300">
+                            Course: {rep.course.title}
+                          </p>
+                        )}
                         <p className="text-[11px] text-slate-400">
                           Reported by: {rep.reporter?.email || rep.reporter_id} •{' '}
                           {formatTimestamp(rep.createdAt)}
@@ -559,10 +607,10 @@ export default function AdminDashboardPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleResolveReport(rep.id, 'dismissed')}
+                            onClick={() => handleResolveReport(rep.id, 'rejected')}
                             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
                           >
-                            Dismiss
+                            Reject
                           </button>
                         </div>
                       )}
@@ -615,7 +663,7 @@ export default function AdminDashboardPage() {
                           {log.target_type}: {String(log.target_id || '').slice(0, 8)}
                         </td>
                         <td className="py-3 px-3 text-slate-400 font-mono text-[11px]">
-                          {JSON.stringify(log.details || log.detail || {})}
+                          {JSON.stringify(log.detail || log.details || {})}
                         </td>
                       </tr>
                     ))}

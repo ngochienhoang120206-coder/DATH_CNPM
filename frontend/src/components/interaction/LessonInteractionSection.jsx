@@ -72,10 +72,8 @@ export default function LessonInteractionSection({ lessonId, courseId, currentUs
   }, [fetchComments]);
 
   useEffect(() => {
-    if (activeTab === 'reviews') {
-      fetchReviews();
-    }
-  }, [activeTab, fetchReviews]);
+    fetchReviews();
+  }, [fetchReviews]);
 
   const handleCreateComment = async (e) => {
     e.preventDefault();
@@ -382,10 +380,11 @@ export default function LessonInteractionSection({ lessonId, courseId, currentUs
                           </button>
                           <button
                             type="button"
+                            disabled={posting || !replyText.trim()}
                             onClick={() => handleCreateReply(comment.id)}
-                            className="px-3 py-1 rounded bg-blue-600 text-white text-xs font-bold"
+                            className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 text-white text-xs font-bold"
                           >
-                            Send Reply
+                            {posting ? 'Sending...' : 'Send Reply'}
                           </button>
                         </div>
                       </div>
@@ -456,7 +455,10 @@ export default function LessonInteractionSection({ lessonId, courseId, currentUs
       ) : (
         /* Course Reviews Tab */
         <div className="space-y-6">
-          <form onSubmit={handleSaveReview} className="p-4 rounded-xl bg-[#0f1523] border border-slate-800 space-y-3">
+          <form
+            onSubmit={handleSaveReview}
+            className="p-4 rounded-xl bg-[#0f1523] border border-slate-800 space-y-3"
+          >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 Rate & Review This Course
@@ -509,9 +511,7 @@ export default function LessonInteractionSection({ lessonId, courseId, currentUs
                         {'★'.repeat(Number(rev.rating) || 5)}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300 mt-1">
-                      {sanitizeContent(rev.comment)}
-                    </p>
+                    <p className="text-xs text-slate-300 mt-1">{sanitizeContent(rev.comment)}</p>
                   </div>
                   <span className="text-[10px] text-slate-500 shrink-0">
                     {formatDate(rev.createdAt)}
@@ -531,9 +531,7 @@ export default function LessonInteractionSection({ lessonId, courseId, currentUs
             className="bg-[#151c2c] border border-slate-700 rounded-xl max-w-md w-full p-6 space-y-4 text-white shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-sm font-bold text-red-400">
-                🚩 Report Inappropriate Content
-              </h3>
+              <h3 className="text-sm font-bold text-red-400">🚩 Report Inappropriate Content</h3>
               <button
                 type="button"
                 onClick={() => {

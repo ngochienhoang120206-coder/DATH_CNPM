@@ -1,17 +1,35 @@
 const prisma = require('../config/db');
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const createError = (message, statusCode = 400) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
+
+const assertValidUuid = (id, label = 'Resource') => {
+  if (!id || !UUID_REGEX.test(String(id))) {
+    throw createError(`${label} not found`, 404);
+  }
+};
+
 const enrollmentService = {
   async enrollCourse(userId, courseId) {
+    assertValidUuid(courseId, 'Course');
+
     const course = await prisma.courses.findFirst({
       where: { id: courseId, isDeleted: false }
     });
     if (!course) {
-      const err = new Error('Course not found');
-      err.statusCode = 404;
-      throw err;
+      throw createError('Course not found', 404);
     }
 
-    return prisma.enrollments.upsert({
+    if (!course.is_published && course.instructor_id !== userId) {
+      throw createError('Forbidden: Cannot enroll in an unpublished course', 403);
+    }
+
+    const enrollment = await prisma.enrollments.upsert({
       where: {
         user_id_course_id: { user_id: userId, course_id: courseId }
       },
@@ -30,33 +48,49 @@ const enrollmentService = {
         progress_percent: 0
       }
     });
+
+    return {
+      ...enrollment,
+      progress_percent: Number(enrollment.progress_percent)
+    };
   },
 
   async leaveCourse(userId, courseId) {
+    assertValidUuid(courseId, 'Course');
+
     const enrollment = await prisma.enrollments.findFirst({
-      where: { user_id: userId, course_id: courseId, isDeleted: false }
+      where: {
+        user_id: userId,
+        course_id: courseId,
+        status: { in: ['enrolled', 'completed'] },
+        isDeleted: false
+      }
     });
     if (!enrollment) {
-      const err = new Error('Enrollment not found');
-      err.statusCode = 404;
-      throw err;
+      throw createError('Enrollment not found', 404);
     }
 
-    return prisma.enrollments.update({
+    const updated = await prisma.enrollments.update({
       where: { id: enrollment.id },
       data: {
         status: 'left',
         left_at: new Date()
       }
     });
+
+    return {
+      ...updated,
+      progress_percent: Number(updated.progress_percent)
+    };
   },
 
   async getMyEnrollments(userId) {
-    return prisma.enrollments.findMany({
+    const enrollments = await prisma.enrollments.findMany({
       where: {
         user_id: userId,
         status: { in: ['enrolled', 'completed'] },
-        isDeleted: false
+        isDeleted: false,
+        course: { isDeleted: false }
       },
       include: {
         course: {
@@ -65,31 +99,60 @@ const enrollmentService = {
             category: { select: { id: true, name: true } }
           }
         },
-        last_lesson: { select: { id: true, title: true } }
+        last_lesson: { select: { id: true, title: true } },
+        progress: {
+          select: {
+            lesson_id: true,
+            is_completed: true,
+            last_position_seconds: true,
+            completed_at: true
+          }
+        }
       },
       orderBy: { updatedAt: 'desc' }
     });
+
+    return enrollments.map((e) => ({
+      ...e,
+      progress_percent: Number(e.progress_percent)
+    }));
   },
 
-  async updateLessonProgress(userId, lessonId, { is_completed = true, last_position_seconds = 0 }) {
+  async updateLessonProgress(userId, lessonId, payload = {}) {
+    assertValidUuid(lessonId, 'Lesson');
+
+    const isCompleted = payload.is_completed !== undefined ? Boolean(payload.is_completed) : true;
+    const rawPosition = Number(payload.last_position_seconds ?? payload.lastPositionSeconds ?? 0);
+    const lastPositionSeconds = Number.isFinite(rawPosition) && rawPosition >= 0
+      ? Math.floor(rawPosition)
+      : 0;
+
     const lesson = await prisma.lessons.findFirst({
-      where: { id: lessonId, isDeleted: false },
+      where: {
+        id: lessonId,
+        isDeleted: false,
+        chapter: {
+          isDeleted: false,
+          course: { isDeleted: false }
+        }
+      },
       include: { chapter: true }
     });
     if (!lesson) {
-      const err = new Error('Lesson not found');
-      err.statusCode = 404;
-      throw err;
+      throw createError('Lesson not found', 404);
     }
 
     const courseId = lesson.chapter.course_id;
     const enrollment = await prisma.enrollments.findFirst({
-      where: { user_id: userId, course_id: courseId, status: 'enrolled', isDeleted: false }
+      where: {
+        user_id: userId,
+        course_id: courseId,
+        status: { in: ['enrolled', 'completed'] },
+        isDeleted: false
+      }
     });
     if (!enrollment) {
-      const err = new Error('Forbidden: You must be enrolled in this course');
-      err.statusCode = 403;
-      throw err;
+      throw createError('Forbidden: You must be enrolled in this course', 403);
     }
 
     await prisma.progress.upsert({
@@ -100,16 +163,16 @@ const enrollmentService = {
         }
       },
       update: {
-        is_completed: Boolean(is_completed),
-        last_position_seconds: Number(last_position_seconds) || 0,
-        completed_at: is_completed ? new Date() : null
+        is_completed: isCompleted,
+        last_position_seconds: lastPositionSeconds,
+        completed_at: isCompleted ? new Date() : null
       },
       create: {
         enrollment_id: enrollment.id,
         lesson_id: lessonId,
-        is_completed: Boolean(is_completed),
-        last_position_seconds: Number(last_position_seconds) || 0,
-        completed_at: is_completed ? new Date() : null
+        is_completed: isCompleted,
+        last_position_seconds: lastPositionSeconds,
+        completed_at: isCompleted ? new Date() : null
       }
     });
 
@@ -130,15 +193,31 @@ const enrollmentService = {
       ? Math.min(100, Number(((completedLessons / totalLessons) * 100).toFixed(2)))
       : 0;
 
-    return prisma.enrollments.update({
+    const updated = await prisma.enrollments.update({
       where: { id: enrollment.id },
       data: {
         progress_percent: progressPercent,
         last_lesson_id: lessonId,
         status: progressPercent >= 100 ? 'completed' : 'enrolled',
-        completed_at: progressPercent >= 100 ? new Date() : null
+        completed_at: progressPercent >= 100 ? (enrollment.completed_at || new Date()) : null
+      },
+      include: {
+        last_lesson: { select: { id: true, title: true } },
+        progress: {
+          select: {
+            lesson_id: true,
+            is_completed: true,
+            last_position_seconds: true,
+            completed_at: true
+          }
+        }
       }
     });
+
+    return {
+      ...updated,
+      progress_percent: Number(updated.progress_percent)
+    };
   }
 };
 

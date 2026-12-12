@@ -1,12 +1,52 @@
 const prisma = require('../config/db');
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const createError = (message, statusCode = 400) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
 };
 
+const assertValidUuid = (id, label = 'Resource') => {
+  if (!id || !UUID_REGEX.test(String(id))) {
+    throw createError(`${label} not found`, 404);
+  }
+};
+
+const sanitizeText = (input = '') =>
+  String(input)
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+    .trim();
+
+const normalizeAssessmentType = (rawType) => {
+  const value = String(rawType || 'quiz').trim().toLowerCase();
+  if (value === 'file_upload' || value === 'assignment' || value === 'file') {
+    return 'file_upload';
+  }
+  return 'quiz';
+};
+
+const parseOptionalNumber = (value) => {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(value);
+  return Number.isNaN(num) ? null : num;
+};
+
+const parseOptionalDate = (value) => {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw createError('Invalid due_at date format', 400);
+  }
+  return d;
+};
+
 exports.listCourseAssessments = async (courseId) => {
+  assertValidUuid(courseId, 'Course');
+
   const course = await prisma.courses.findFirst({
     where: { id: courseId, isDeleted: false }
   });
@@ -28,13 +68,18 @@ exports.listCourseAssessments = async (courseId) => {
       pass_score: true,
       createdAt: true,
       _count: {
-        select: { questions: true, submissions: true }
+        select: {
+          questions: { where: { isDeleted: false } },
+          submissions: { where: { isDeleted: false } }
+        }
       }
     }
   });
 };
 
 exports.createCourseAssessment = async (courseId, user, payload = {}) => {
+  assertValidUuid(courseId, 'Course');
+
   const course = await prisma.courses.findFirst({
     where: { id: courseId, isDeleted: false }
   });
@@ -44,44 +89,70 @@ exports.createCourseAssessment = async (courseId, user, payload = {}) => {
     throw createError('Forbidden: You do not own this course', 403);
   }
 
-  const title = (payload.title || '').trim();
-  const type = payload.type === 'assignment' ? 'assignment' : 'quiz';
+  const title = sanitizeText(payload.title || '');
+  const type = normalizeAssessmentType(payload.type);
   if (!title) throw createError('Assessment title is required', 400);
 
-  const questionsInput = Array.isArray(payload.questions) ? payload.questions : [];
+  const rawLessonId = payload.lesson_id || payload.lessonId || null;
+  let lessonId = null;
+  if (rawLessonId) {
+    assertValidUuid(rawLessonId, 'Lesson');
+    const lesson = await prisma.lessons.findFirst({
+      where: {
+        id: rawLessonId,
+        isDeleted: false,
+        chapter: { course_id: courseId, isDeleted: false }
+      }
+    });
+    if (!lesson) throw createError('Lesson not found in this course', 404);
+    lessonId = lesson.id;
+  }
 
-  return prisma.$transaction(async (tx) => {
+  const timeLimitMinutes = parseOptionalNumber(
+    payload.time_limit_minutes !== undefined ? payload.time_limit_minutes : payload.timeLimitMinutes
+  );
+  if (timeLimitMinutes !== null && timeLimitMinutes <= 0) {
+    throw createError('time_limit_minutes must be greater than 0', 400);
+  }
+
+  const maxAttempts = parseOptionalNumber(
+    payload.max_attempts !== undefined ? payload.max_attempts : payload.maxAttempts
+  );
+  const resolvedMaxAttempts = maxAttempts && maxAttempts > 0 ? Math.floor(maxAttempts) : 1;
+
+  const passScore = parseOptionalNumber(
+    payload.pass_score !== undefined ? payload.pass_score : payload.passScore
+  );
+  const resolvedPassScore = passScore !== null ? Math.min(100, Math.max(0, passScore)) : 50;
+
+  const dueAt = parseOptionalDate(payload.due_at || payload.dueAt);
+  const questionsInput = type === 'quiz' && Array.isArray(payload.questions) ? payload.questions : [];
+
+  const created = await prisma.$transaction(async (tx) => {
     const createdAssessment = await tx.assessments.create({
       data: {
         course_id: courseId,
-        lesson_id: payload.lesson_id || payload.lessonId || null,
+        lesson_id: lessonId,
         type,
         title,
-        description: payload.description || null,
-        time_limit_minutes:
-          payload.time_limit_minutes !== undefined
-            ? Number(payload.time_limit_minutes)
-            : payload.timeLimitMinutes !== undefined
-            ? Number(payload.timeLimitMinutes)
-            : null,
-        due_at: payload.due_at || payload.dueAt ? new Date(payload.due_at || payload.dueAt) : null,
-        max_attempts: Number(payload.max_attempts || payload.maxAttempts) || 1,
-        pass_score:
-          payload.pass_score !== undefined
-            ? Number(payload.pass_score)
-            : payload.passScore !== undefined
-            ? Number(payload.passScore)
-            : 50
+        description: payload.description ? sanitizeText(payload.description) : null,
+        time_limit_minutes: timeLimitMinutes,
+        due_at: dueAt,
+        max_attempts: resolvedMaxAttempts,
+        pass_score: resolvedPassScore
       }
     });
 
     for (let i = 0; i < questionsInput.length; i += 1) {
       const q = questionsInput[i];
+      const qContent = sanitizeText(q?.content || '');
+      if (!qContent) continue;
+
       const createdQuestion = await tx.questions.create({
         data: {
           assessment_id: createdAssessment.id,
-          content: (q.content || '').trim(),
-          points: Number(q.points) || 10,
+          content: qContent,
+          points: Number(q.points) > 0 ? Number(q.points) : 10,
           position: q.position !== undefined ? Number(q.position) : i + 1
         }
       });
@@ -89,10 +160,13 @@ exports.createCourseAssessment = async (courseId, user, payload = {}) => {
       const answersInput = Array.isArray(q.answers) ? q.answers : [];
       for (let j = 0; j < answersInput.length; j += 1) {
         const a = answersInput[j];
+        const aContent = sanitizeText(a?.content || '');
+        if (!aContent) continue;
+
         await tx.answers.create({
           data: {
             question_id: createdQuestion.id,
-            content: (a.content || '').trim(),
+            content: aContent,
             is_correct: Boolean(a.is_correct ?? a.isCorrect),
             position: a.position !== undefined ? Number(a.position) : j + 1
           }
@@ -116,9 +190,39 @@ exports.createCourseAssessment = async (courseId, user, payload = {}) => {
       }
     });
   });
+
+  // Notify enrolled learners about the newly published assessment (non-blocking)
+  try {
+    const enrolled = await prisma.enrollments.findMany({
+      where: {
+        course_id: courseId,
+        status: { in: ['enrolled', 'completed'] },
+        isDeleted: false
+      },
+      select: { user_id: true }
+    });
+
+    if (enrolled.length > 0) {
+      await prisma.notifications.createMany({
+        data: enrolled.map((e) => ({
+          user_id: e.user_id,
+          type: 'new_content',
+          message: `New ${type === 'quiz' ? 'quiz' : 'assignment'} "${title}" has been added to "${course.title}".`,
+          link: `/assessments/${created.id}`,
+          is_read: false
+        }))
+      });
+    }
+  } catch (_e) {
+    // Non-blocking notification failure
+  }
+
+  return created;
 };
 
 exports.listAssessmentSubmissions = async (assessmentId, user, query = {}) => {
+  assertValidUuid(assessmentId, 'Assessment');
+
   const assessment = await prisma.assessments.findFirst({
     where: { id: assessmentId, isDeleted: false },
     include: { course: true }
@@ -156,12 +260,15 @@ exports.listAssessmentSubmissions = async (assessmentId, user, query = {}) => {
 
   return submissions.map((s) => ({
     ...s,
+    selected_answers: s.answers_data,
     score: s.score !== null && s.score !== undefined ? Number(s.score) : null,
     student: userMap.get(s.user_id) || null
   }));
 };
 
 exports.getCourseReviews = async (courseId) => {
+  assertValidUuid(courseId, 'Course');
+
   const reviews = await prisma.reviews.findMany({
     where: { course_id: courseId, isDeleted: false },
     orderBy: { createdAt: 'desc' }
@@ -181,8 +288,10 @@ exports.getCourseReviews = async (courseId) => {
 };
 
 exports.upsertCourseReview = async (courseId, userId, payload = {}) => {
+  assertValidUuid(courseId, 'Course');
+
   const rating = Number(payload.rating);
-  const comment = (payload.comment || '').trim();
+  const comment = sanitizeText(payload.comment || '');
 
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     throw createError('Rating must be an integer between 1 and 5', 400);

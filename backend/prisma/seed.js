@@ -20,7 +20,12 @@ async function main() {
   // 2. Users (Admin, Instructor, Learner)
   const admin = await prisma.users.upsert({
     where: { email: 'admin@demo.edu.vn' },
-    update: { password: passwordHash, status: 'active', isDeleted: false, role_id: roleMap.admin },
+    update: {
+      password: passwordHash,
+      status: 'active',
+      isDeleted: false,
+      role_id: roleMap.admin
+    },
     create: {
       email: 'admin@demo.edu.vn',
       full_name: 'System Administrator',
@@ -52,7 +57,12 @@ async function main() {
 
   const learner = await prisma.users.upsert({
     where: { email: 'learner@demo.edu.vn' },
-    update: { password: passwordHash, status: 'active', isDeleted: false, role_id: roleMap.student },
+    update: {
+      password: passwordHash,
+      status: 'active',
+      isDeleted: false,
+      role_id: roleMap.student
+    },
     create: {
       email: 'learner@demo.edu.vn',
       full_name: 'Hoang Ngoc Hien',
@@ -72,7 +82,10 @@ async function main() {
 
   // 4. Courses, Chapters, Lessons, Materials
   let course = await prisma.courses.findFirst({
-    where: { title: 'Full-Stack Web Development with React & Node.js', isDeleted: false },
+    where: {
+      title: 'Full-Stack Web Development with React & Node.js',
+      isDeleted: false
+    },
     include: {
       chapters: {
         include: { lessons: true }
@@ -152,7 +165,9 @@ async function main() {
 
   // 5. Enrollments & Progress
   const enrollment = await prisma.enrollments.upsert({
-    where: { user_id_course_id: { user_id: learner.id, course_id: course.id } },
+    where: {
+      user_id_course_id: { user_id: learner.id, course_id: course.id }
+    },
     update: { status: 'enrolled', isDeleted: false },
     create: {
       user_id: learner.id,
@@ -171,7 +186,11 @@ async function main() {
           lesson_id: firstLesson.id
         }
       },
-      update: { is_completed: true, last_position_seconds: 120, completed_at: new Date() },
+      update: {
+        is_completed: true,
+        last_position_seconds: 120,
+        completed_at: new Date()
+      },
       create: {
         enrollment_id: enrollment.id,
         lesson_id: firstLesson.id,
@@ -182,7 +201,7 @@ async function main() {
     });
   }
 
-  // 6. Assessments (1 Timed Quiz with 3 Questions & Answers + 1 File Assignment)
+  // 6. Assessments (1 Timed Quiz with 3 Questions & Answers + 1 File Upload Assignment)
   const futureDueDate = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
 
   let quiz = await prisma.assessments.findFirst({
@@ -275,7 +294,7 @@ async function main() {
   let assignment = await prisma.assessments.findFirst({
     where: {
       course_id: course.id,
-      type: 'assignment',
+      type: 'file_upload',
       isDeleted: false
     }
   });
@@ -285,7 +304,7 @@ async function main() {
       data: {
         course_id: course.id,
         lesson_id: firstLesson ? firstLesson.id : null,
-        type: 'assignment',
+        type: 'file_upload',
         title: 'Assignment 1: System Architecture & Sequence Diagram Report',
         description: 'Upload your architecture report PDF or GitHub repository archive link.',
         due_at: futureDueDate,
@@ -300,11 +319,20 @@ async function main() {
     where: {
       assessment_id: assignment.id,
       user_id: learner.id,
-      isDeleted: false
+      attempt_no: 1
     }
   });
 
-  if (!existingSub) {
+  if (existingSub) {
+    await prisma.submissions.update({
+      where: { id: existingSub.id },
+      data: {
+        isDeleted: false,
+        deletedAt: null,
+        deletedBy: null
+      }
+    });
+  } else {
     await prisma.submissions.create({
       data: {
         assessment_id: assignment.id,
@@ -343,9 +371,20 @@ async function main() {
   }
 
   const existingReview = await prisma.reviews.findFirst({
-    where: { course_id: course.id, user_id: learner.id, isDeleted: false }
+    where: { course_id: course.id, user_id: learner.id }
   });
-  if (!existingReview) {
+  if (existingReview) {
+    await prisma.reviews.update({
+      where: { id: existingReview.id },
+      data: {
+        rating: 5,
+        comment: 'Practical course with built-in real-time pair programming classroom.',
+        isDeleted: false,
+        deletedAt: null,
+        deletedBy: null
+      }
+    });
+  } else {
     await prisma.reviews.create({
       data: {
         course_id: course.id,
@@ -399,34 +438,26 @@ async function main() {
         started_at: new Date(),
         whiteboard_snapshot: [],
         code_snapshot:
-          '#include <iostream>\n\nint main() {\n    std::cout << "Hello World!" << std::endl;\n    return 0;\n}',
+          '#include <iostream>\n\nint main() {\n  std::cout << "Hello World!" << std::endl;\n  return 0;\n}',
         notes_snapshot: 'Real-time Whiteboard & Yjs CRDT synchronization verified.'
       }
     });
   }
 
-  // Seed notification safely across enum variations
   const existingNotif = await prisma.notifications.findFirst({
-    where: { user_id: learner.id, isDeleted: false }
+    where: { user_id: learner.id }
   });
   if (!existingNotif) {
-    const candidateTypes = ['system', 'course', 'assessment', 'grade', 'comment', 'general'];
-    for (const t of candidateTypes) {
-      try {
-        await prisma.notifications.create({
-          data: {
-            user_id: learner.id,
-            type: t,
-            title: 'Welcome to Full-Stack Web Development',
-            message: 'Quiz 1 and Assignment 1 are now open for submission.',
-            is_read: false
-          }
-        });
-        break;
-      } catch (_e) {
-        // Try next enum literal
+    await prisma.notifications.create({
+      data: {
+        user_id: learner.id,
+        type: 'system',
+        message:
+          'Welcome to Full-Stack Web Development: Quiz 1 and Assignment 1 are now open for submission.',
+        link: `/courses/${course.id}`,
+        is_read: false
       }
-    }
+    });
   }
 
   console.log('Seed completed across all domains:', {

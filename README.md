@@ -43,6 +43,7 @@ All demo accounts use the default password: `Demo@12345`
 ├── backend/          # Node.js/Express REST API & Socket.io server
 ├── frontend/         # ReactJS single-page application
 ├── database/         # PostgreSQL schema and sample seed data (init.sql)
+├── docs/             # QA test report and verification artifacts
 └── docker-compose.yml
 ```
 
@@ -94,13 +95,39 @@ npm install
 npm run dev
 ```
 #### 3. Run Automated Tests (Unit/Integration & E2E):
-```bash
-# Run Backend API & RBAC tests
-cd backend && npm test
 
-# Run End-to-End (E2E) tests for US1-US4
-cd frontend && npx playwright test
+##### A. Backend Unit & Integration Tests (Jest + Supertest)
+Ensure PostgreSQL and Redis are running and `backend/.env` is configured, then execute:
+```bash
+cd backend
+npx prisma generate
+npm test
 ```
+* **Scope (2 suites, 28 tests):** Auth & `HttpOnly` JWT Cookie RBAC (`tests/auth-rbac.test.js`), Core LMS CRUD, enrollment & progress calculation, timed auto-graded quiz, file grading, `admin_logs` auditing, Soft Delete (`isDeleted = true`) enforcement, and Socket.io room authorization (`tests/core-lms-integration.test.js`).
+
+##### B. Frontend End-to-End Tests (Playwright — US1 to US4, RBAC & Performance)
+Ensure both the Backend (`http://localhost:5000`) and Frontend (`http://localhost:3000`) servers are running with seeded demo accounts, then execute:
+```bash
+cd frontend
+npm install
+npx playwright install chromium
+npx playwright test
+```
+* **Scope (6 E2E specs in `frontend/e2e/lms-e2e.spec.js`):**
+  1. Page load performance (`<= 3000 ms`) & Responsive UI check on Desktop (`1280x800`) and Mobile (`390x844`).
+  2. **US2:** Instructor creates course, adds chapter/lessons, and publishes to the catalog.
+  3. **US3:** Student enrolls, tracks lesson progress (`50% -> 100%`), resumes learning, and verifies XSS comment sanitization.
+  4. **US4:** Instructor creates timed quiz & file assignment, student submits, instructor grades with feedback, and student receives grade notification.
+  5. **US1:** Concurrent Instructor & Student real-time collaboration sync in `/room/:courseId`, DB artifact persistence, and `403` block for unenrolled users.
+  6. **RBAC & Admin Console:** Student blocked from `/admin` & `/instructor`; Admin audits `admin_logs` and soft-deletes temporary test data.
+
+##### C. View Generated Test Reports
+```bash
+# Open interactive Playwright HTML report
+cd frontend
+npx playwright show-report
+```
+* Full QA verification summary & metrics are documented in [`docs/qa-test-report.md`](docs/qa-test-report.md) and [`backend/logs/classroom-benchmark-summary.md`](backend/logs/classroom-benchmark-summary.md).
 
 ## 5. Team Git Workflow
 

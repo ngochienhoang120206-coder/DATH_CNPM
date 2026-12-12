@@ -1,41 +1,41 @@
 {
   "issue": "Issue #20 - Real-Time Collaborative Classroom Evaluation & Benchmarking",
-  "executedAt": "2026-11-12T08:47:31.596Z",
-  "sessionId": "e409b53d-98bb-499b-b9b5-f7c9544917fe",
-  "courseId": "05056323-6551-4356-8682-8a5cf0c17606",
+  "executedAt": "2026-12-06T15:25:33.608Z",
+  "sessionId": "d15baa87-450b-46b5-a646-cbd6c93a5e81",
+  "courseId": "41fbcf1f-8661-4ece-863d-57c8a37029ff",
   "scenario": {
     "concurrentUsers": 4,
     "whiteboardDrawers": 2,
     "yjsCoders": 2,
     "phase1Rounds": 15,
     "offlineRounds": 10,
-    "networkDropDurationMs": 5107.77,
-    "stateRecoveryTimeMs": 6.46
+    "networkDropDurationMs": 5083.85,
+    "stateRecoveryTimeMs": 1121.27
   },
   "latencyMetrics": {
     "overall": {
       "count": 240,
-      "minMs": 1.23,
-      "avgMs": 2.17,
-      "p50Ms": 1.97,
-      "p95Ms": 3.65,
-      "maxMs": 5.16
+      "minMs": 0.96,
+      "avgMs": 4.16,
+      "p50Ms": 3.82,
+      "p95Ms": 7.1,
+      "maxMs": 14.46
     },
     "whiteboard": {
       "count": 130,
-      "minMs": 1.54,
-      "avgMs": 2.44,
-      "p50Ms": 2.19,
-      "p95Ms": 4.73,
-      "maxMs": 5.16
+      "minMs": 1.24,
+      "avgMs": 4.42,
+      "p50Ms": 4.12,
+      "p95Ms": 7.22,
+      "maxMs": 14.46
     },
     "yjsCrdt": {
       "count": 110,
-      "minMs": 1.23,
-      "avgMs": 1.84,
-      "p50Ms": 1.72,
-      "p95Ms": 2.8,
-      "maxMs": 4.26
+      "minMs": 0.96,
+      "avgMs": 3.86,
+      "p50Ms": 3.65,
+      "p95Ms": 6.44,
+      "maxMs": 9.71
     }
   },
   "convergenceMetrics": {
@@ -122,227 +122,353 @@
   },
   "persistenceVerification": {
     "persistedInPostgres": true,
-    "sessionTableId": "e409b53d-98bb-499b-b9b5-f7c9544917fe",
+    "sessionTableId": "d15baa87-450b-46b5-a646-cbd6c93a5e81",
     "savedStrokeCount": 50,
     "savedCodeLength": 1252,
-    "endedAt": "2026-11-12T08:47:31.580Z"
+    "endedAt": "2026-12-06T15:25:32.566Z"
   },
   "serverResourceMetrics": {
     "cpuCores": 12,
-    "avgCpuPercent": 0.18,
-    "maxCpuPercent": 3.95,
-    "avgRssMb": 88.83,
-    "maxRssMb": 89.71,
+    "avgCpuPercent": 0.37,
+    "maxCpuPercent": 3.07,
+    "avgRssMb": 82.91,
+    "maxRssMb": 98.51,
     "timeline": [
       {
-        "timestampMs": 535.28,
+        "timestampMs": 4627.27,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 89.7,
+        "heapUsedMb": 15.58
+      },
+      {
+        "timestampMs": 4880.63,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 89.7,
+        "heapUsedMb": 15.61
+      },
+      {
+        "timestampMs": 5133.25,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 89.7,
+        "heapUsedMb": 15.62
+      },
+      {
+        "timestampMs": 5385.88,
+        "phase": "steady-load",
+        "cpuPercent": 2.08,
+        "rssMb": 90.64,
+        "heapUsedMb": 16.7
+      },
+      {
+        "timestampMs": 5637.43,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 91.05,
+        "heapUsedMb": 16.82
+      },
+      {
+        "timestampMs": 5889.84,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 91.05,
+        "heapUsedMb": 16.84
+      },
+      {
+        "timestampMs": 6139.5,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 91.14,
+        "heapUsedMb": 17.01
+      },
+      {
+        "timestampMs": 6396.9,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 91.75,
+        "heapUsedMb": 17.18
+      },
+      {
+        "timestampMs": 6651,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 91.94,
+        "heapUsedMb": 17.21
+      },
+      {
+        "timestampMs": 6904.82,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 92.25,
+        "heapUsedMb": 17.7
+      },
+      {
+        "timestampMs": 7013.33,
         "phase": "connected-4-clients",
-        "cpuPercent": 3.95,
-        "rssMb": 86.22,
-        "heapUsedMb": 18.05
+        "cpuPercent": 0,
+        "rssMb": 92.25,
+        "heapUsedMb": 17.9
       },
       {
-        "timestampMs": 724.52,
+        "timestampMs": 7157.9,
+        "phase": "steady-load",
+        "cpuPercent": 2.71,
+        "rssMb": 92.85,
+        "heapUsedMb": 19.5
+      },
+      {
+        "timestampMs": 7410.16,
+        "phase": "steady-load",
+        "cpuPercent": 3.07,
+        "rssMb": 92.93,
+        "heapUsedMb": 22.61
+      },
+      {
+        "timestampMs": 7663.11,
+        "phase": "steady-load",
+        "cpuPercent": 2.08,
+        "rssMb": 96.87,
+        "heapUsedMb": 27.57
+      },
+      {
+        "timestampMs": 7916.56,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 86.78,
-        "heapUsedMb": 20.33
+        "rssMb": 97.85,
+        "heapUsedMb": 28.6
       },
       {
-        "timestampMs": 988.74,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 87.76,
-        "heapUsedMb": 18.87
-      },
-      {
-        "timestampMs": 1252.23,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 88.52,
-        "heapUsedMb": 16.85
-      },
-      {
-        "timestampMs": 1516.58,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 88.52,
-        "heapUsedMb": 16.85
-      },
-      {
-        "timestampMs": 1564.45,
+        "timestampMs": 8043.58,
         "phase": "post-phase-1",
         "cpuPercent": 0,
-        "rssMb": 88.52,
-        "heapUsedMb": 16.85
+        "rssMb": 97.85,
+        "heapUsedMb": 28.6
       },
       {
-        "timestampMs": 1767.59,
+        "timestampMs": 8170.98,
+        "phase": "steady-load",
+        "cpuPercent": 1.05,
+        "rssMb": 98.51,
+        "heapUsedMb": 29.29
+      },
+      {
+        "timestampMs": 8422.76,
+        "phase": "steady-load",
+        "cpuPercent": 1.52,
+        "rssMb": 76.14,
+        "heapUsedMb": 16.47
+      },
+      {
+        "timestampMs": 8675.13,
+        "phase": "steady-load",
+        "cpuPercent": 0.53,
+        "rssMb": 76.16,
+        "heapUsedMb": 17.01
+      },
+      {
+        "timestampMs": 8939.54,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.71,
-        "heapUsedMb": 17.61
+        "rssMb": 76.16,
+        "heapUsedMb": 17.02
       },
       {
-        "timestampMs": 2018.13,
+        "timestampMs": 9192.33,
+        "phase": "steady-load",
+        "cpuPercent": 1.52,
+        "rssMb": 75.01,
+        "heapUsedMb": 16.9
+      },
+      {
+        "timestampMs": 9445.65,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.71,
-        "heapUsedMb": 17.61
+        "rssMb": 75.02,
+        "heapUsedMb": 16.92
       },
       {
-        "timestampMs": 2282.37,
+        "timestampMs": 9696.08,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.13,
-        "heapUsedMb": 18.2
+        "rssMb": 75.79,
+        "heapUsedMb": 16.51
       },
       {
-        "timestampMs": 2544.93,
+        "timestampMs": 9950.72,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.07,
-        "heapUsedMb": 18.21
+        "rssMb": 75.79,
+        "heapUsedMb": 16.52
       },
       {
-        "timestampMs": 2795.54,
+        "timestampMs": 10204.89,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.36,
-        "heapUsedMb": 18.81
+        "rssMb": 76.34,
+        "heapUsedMb": 17.05
       },
       {
-        "timestampMs": 3050.37,
+        "timestampMs": 10457.79,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.6,
-        "heapUsedMb": 18.82
+        "rssMb": 76.34,
+        "heapUsedMb": 17.08
       },
       {
-        "timestampMs": 3301.6,
+        "timestampMs": 10709.48,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.62,
-        "heapUsedMb": 19.37
+        "rssMb": 77.27,
+        "heapUsedMb": 17.62
       },
       {
-        "timestampMs": 3565.22,
+        "timestampMs": 10962.04,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.62,
-        "heapUsedMb": 19.37
+        "rssMb": 77.27,
+        "heapUsedMb": 17.63
       },
       {
-        "timestampMs": 3827.73,
+        "timestampMs": 11213.27,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.64,
-        "heapUsedMb": 19.94
+        "rssMb": 77.44,
+        "heapUsedMb": 16.55
       },
       {
-        "timestampMs": 4090.47,
+        "timestampMs": 11466.66,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.64,
-        "heapUsedMb": 19.94
+        "rssMb": 77.44,
+        "heapUsedMb": 16.56
       },
       {
-        "timestampMs": 4354.36,
+        "timestampMs": 11718.93,
         "phase": "steady-load",
-        "cpuPercent": 1.01,
-        "rssMb": 88.8,
-        "heapUsedMb": 20.51
+        "cpuPercent": 0.53,
+        "rssMb": 77.52,
+        "heapUsedMb": 17.1
       },
       {
-        "timestampMs": 4618.99,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 88.8,
-        "heapUsedMb": 20.51
-      },
-      {
-        "timestampMs": 4873.07,
+        "timestampMs": 11982.81,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.83,
-        "heapUsedMb": 21.1
+        "rssMb": 77.52,
+        "heapUsedMb": 17.12
       },
       {
-        "timestampMs": 5123.99,
+        "timestampMs": 12233.61,
+        "phase": "steady-load",
+        "cpuPercent": 0.53,
+        "rssMb": 77.73,
+        "heapUsedMb": 17.65
+      },
+      {
+        "timestampMs": 12486.77,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 88.83,
-        "heapUsedMb": 21.1
+        "rssMb": 77.79,
+        "heapUsedMb": 17.67
       },
       {
-        "timestampMs": 5388.1,
+        "timestampMs": 12737.36,
+        "phase": "steady-load",
+        "cpuPercent": 0.53,
+        "rssMb": 78.33,
+        "heapUsedMb": 16.59
+      },
+      {
+        "timestampMs": 13001.93,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.45,
-        "heapUsedMb": 21.7
+        "rssMb": 78.33,
+        "heapUsedMb": 16.61
       },
       {
-        "timestampMs": 5638.1,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 89.45,
-        "heapUsedMb": 21.7
-      },
-      {
-        "timestampMs": 5899.93,
-        "phase": "steady-load",
-        "cpuPercent": 0.48,
-        "rssMb": 89.46,
-        "heapUsedMb": 22.27
-      },
-      {
-        "timestampMs": 6163.43,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 89.46,
-        "heapUsedMb": 22.27
-      },
-      {
-        "timestampMs": 6425.62,
-        "phase": "steady-load",
-        "cpuPercent": 0,
-        "rssMb": 89.46,
-        "heapUsedMb": 22.88
-      },
-      {
-        "timestampMs": 6673.12,
+        "timestampMs": 13129.14,
         "phase": "client4-offline-5s",
         "cpuPercent": 0,
-        "rssMb": 89.46,
-        "heapUsedMb": 22.88
+        "rssMb": 78.33,
+        "heapUsedMb": 16.61
       },
       {
-        "timestampMs": 6674.69,
+        "timestampMs": 13254.4,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.46,
-        "heapUsedMb": 23
+        "rssMb": 78.46,
+        "heapUsedMb": 16.87
       },
       {
-        "timestampMs": 6938.55,
+        "timestampMs": 13505.17,
         "phase": "steady-load",
         "cpuPercent": 0,
-        "rssMb": 89.71,
-        "heapUsedMb": 23.81
+        "rssMb": 78.46,
+        "heapUsedMb": 16.87
       },
       {
-        "timestampMs": 6938.68,
+        "timestampMs": 13760.37,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 78.46,
+        "heapUsedMb": 16.92
+      },
+      {
+        "timestampMs": 14025.34,
+        "phase": "steady-load",
+        "cpuPercent": 0.97,
+        "rssMb": 78.46,
+        "heapUsedMb": 17.01
+      },
+      {
+        "timestampMs": 14278.99,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 78.5,
+        "heapUsedMb": 17.49
+      },
+      {
+        "timestampMs": 14501.52,
         "phase": "post-reconnection",
         "cpuPercent": 0,
-        "rssMb": 89.71,
-        "heapUsedMb": 23.81
+        "rssMb": 78.5,
+        "heapUsedMb": 17.49
       },
       {
-        "timestampMs": 7060.02,
+        "timestampMs": 14532.61,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 78.53,
+        "heapUsedMb": 17.57
+      },
+      {
+        "timestampMs": 14786.24,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 78.53,
+        "heapUsedMb": 17.71
+      },
+      {
+        "timestampMs": 15040.71,
+        "phase": "steady-load",
+        "cpuPercent": 0,
+        "rssMb": 78.57,
+        "heapUsedMb": 17.74
+      },
+      {
+        "timestampMs": 15306.96,
+        "phase": "steady-load",
+        "cpuPercent": 0.5,
+        "rssMb": 78.78,
+        "heapUsedMb": 18.13
+      },
+      {
+        "timestampMs": 15399.17,
         "phase": "completed",
         "cpuPercent": 0,
-        "rssMb": 89.63,
-        "heapUsedMb": 24.5
+        "rssMb": 78.8,
+        "heapUsedMb": 18.16
       }
     ]
   },

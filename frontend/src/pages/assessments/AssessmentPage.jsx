@@ -1,6 +1,41 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import NotificationBell from '../../components/interaction/NotificationBell';
+
+const MAX_UPLOAD_BYTES = 500 * 1024; // 500 KB limit for inline base64 attachments
+const ALLOWED_DATA_PREFIXES = [
+  'data:application/pdf;base64,',
+  'data:text/plain;base64,',
+  'data:text/markdown;base64,',
+  'data:image/png;base64,',
+  'data:image/jpeg;base64,',
+  'data:application/zip;base64,',
+  'data:application/x-zip-compressed;base64,',
+  'data:application/octet-stream;base64,'
+];
+
+const INITIAL_NEW_ASSESSMENT = {
+  type: 'quiz',
+  title: '',
+  description: '',
+  time_limit_minutes: 15,
+  due_at: '',
+  max_attempts: 3,
+  pass_score: 60,
+  questions: [
+    {
+      content: '',
+      points: 10,
+      answers: [
+        { content: '', is_correct: true },
+        { content: '', is_correct: false },
+        { content: '', is_correct: false }
+      ]
+    }
+  ]
+};
 
 const formatTimeLeft = (totalSeconds) => {
   const safe = Math.max(0, Number(totalSeconds) || 0);
@@ -22,23 +57,33 @@ const formatDateTime = (isoString) => {
   });
 };
 
+const getSafeHref = (rawUrl = '') => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  if (ALLOWED_DATA_PREFIXES.some((prefix) => trimmed.toLowerCase().startsWith(prefix))) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch (_e) {
+    return null;
+  }
+};
+
 export default function AssessmentPage() {
   const params = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { user: authUser } = useAuth() || {};
 
   const routeId = params.assessmentId || params.id || searchParams.get('assessmentId') || '';
   const routeCourseId = params.courseId || searchParams.get('courseId') || '';
 
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('user');
-      return saved ? JSON.parse(saved) : null;
-    } catch (_e) {
-      return null;
-    }
-  });
-
+  const [user, setUser] = useState(authUser || null);
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState(routeCourseId);
   const [assessments, setAssessments] = useState([]);
@@ -48,6 +93,7 @@ export default function AssessmentPage() {
   const [activeTab, setActiveTab] = useState('workspace'); // 'workspace' | 'history' | 'grading'
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   // Toast / Alert state
   const [toast, setToast] = useState(null); // { type: 'error' | 'success' | 'warning', message: string }
@@ -75,34 +121,27 @@ export default function AssessmentPage() {
 
   // Instructor create assessment modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newAssessment, setNewAssessment] = useState({
-    type: 'quiz',
-    title: '',
-    description: '',
-    time_limit_minutes: 15,
-    due_at: '',
-    max_attempts: 3,
-    pass_score: 60,
-    questions: [
-      {
-        content: '',
-        points: 10,
-        answers: [
-          { content: '', is_correct: true },
-          { content: '', is_correct: false },
-          { content: '', is_correct: false }
-        ]
-      }
-    ]
-  });
+  const [newAssessment, setNewAssessment] = useState(() =>
+    JSON.parse(JSON.stringify(INITIAL_NEW_ASSESSMENT))
+  );
 
   const timerIntervalRef = useRef(null);
   const autoSubmitTriggeredRef = useRef(false);
   const selectedAnswersRef = useRef(selectedAnswers);
+  const selectedAssessmentIdRef = useRef(selectedAssessmentId);
+  const detailReqSeqRef = useRef(0);
 
   useEffect(() => {
     selectedAnswersRef.current = selectedAnswers;
   }, [selectedAnswers]);
+
+  useEffect(() => {
+    selectedAssessmentIdRef.current = selectedAssessmentId;
+  }, [selectedAssessmentId]);
+
+  useEffect(() => {
+    if (authUser) setUser(authUser);
+  }, [authUser]);
 
   const showNotice = useCallback((type, message) => {
     setToast({ type, message });
@@ -115,7 +154,6 @@ export default function AssessmentPage() {
     }
   }, []);
 
-  // Cleanup timer on component unmount
   useEffect(() => {
     return () => {
       clearTimer();
@@ -129,18 +167,23 @@ export default function AssessmentPage() {
     const initialize = async () => {
       setLoading(true);
       try {
-        let currentUser = user;
-        try {
-          const profileRes = await api.get('/users/profile');
-          if (profileRes.data?.data) {
-            currentUser = profileRes.data.data;
-            if (isMounted) setUser(currentUser);
+        let currentUser = authUser;
+        if (!currentUser) {
+          try {
+            const profileRes = await api.get('/users/profile');
+            if (profileRes.data?.data) {
+              currentUser = profileRes.data.data;
+              if (isMounted) setUser(currentUser);
+            }
+          } catch (_err) {
+            // ProtectedRoute handles unauthenticated state
           }
-        } catch (_err) {
-          // Keep localStorage fallback if any
         }
 
-        const coursesRes = await api.get('/courses');
+        const isStaff = currentUser?.role === 'instructor' || currentUser?.role === 'admin';
+        const coursesRes = await api.get('/courses', {
+          params: isStaff ? { includeUnpublished: true, limit: 50 } : { limit: 50 }
+        });
         const rawCourses = coursesRes.data?.data;
         const courseList = Array.isArray(rawCourses)
           ? rawCourses
@@ -167,7 +210,6 @@ export default function AssessmentPage() {
               return;
             }
           } catch (_notAssessmentErr) {
-            // Fallback: routeId might be a courseId
             if (isMounted) setSelectedCourseId(routeId);
           }
         }
@@ -189,28 +231,26 @@ export default function AssessmentPage() {
     return () => {
       isMounted = false;
     };
-  }, [routeId, routeCourseId, showNotice]);
+  }, [authUser, routeId, routeCourseId, showNotice]);
 
   // 2. Load course assessments whenever selectedCourseId changes
-  const fetchCourseAssessments = useCallback(
-    async (courseId) => {
-      if (!courseId) return;
-      try {
-        const res = await api.get(`/courses/${courseId}/assessments`);
-        const list = res.data?.data || [];
-        setAssessments(list);
-        if (list.length > 0 && !list.some((a) => a.id === selectedAssessmentId)) {
-          setSelectedAssessmentId(list[0].id);
-        } else if (list.length === 0) {
-          setSelectedAssessmentId('');
-          setCurrentAssessment(null);
-        }
-      } catch (_err) {
-        setAssessments([]);
+  const fetchCourseAssessments = useCallback(async (courseId) => {
+    if (!courseId) return;
+    try {
+      const res = await api.get(`/courses/${courseId}/assessments`);
+      const list = Array.isArray(res.data?.data) ? res.data.data : [];
+      setAssessments(list);
+      const currentSelected = selectedAssessmentIdRef.current;
+      if (list.length > 0 && !list.some((a) => a.id === currentSelected)) {
+        setSelectedAssessmentId(list[0].id);
+      } else if (list.length === 0) {
+        setSelectedAssessmentId('');
+        setCurrentAssessment(null);
       }
-    },
-    [selectedAssessmentId]
-  );
+    } catch (_err) {
+      setAssessments([]);
+    }
+  }, []);
 
   useEffect(() => {
     if (selectedCourseId) {
@@ -222,7 +262,7 @@ export default function AssessmentPage() {
   const fetchMySubmissions = useCallback(async () => {
     try {
       const res = await api.get('/users/me/submissions');
-      setMySubmissions(res.data?.data || []);
+      setMySubmissions(Array.isArray(res.data?.data) ? res.data.data : []);
     } catch (_err) {
       setMySubmissions([]);
     }
@@ -236,6 +276,7 @@ export default function AssessmentPage() {
   const loadAssessmentDetail = useCallback(
     async (assessmentId) => {
       if (!assessmentId) return;
+      const reqSeq = ++detailReqSeqRef.current;
       clearTimer();
       setQuizStarted(false);
       setIsQuizLocked(false);
@@ -248,6 +289,7 @@ export default function AssessmentPage() {
 
       try {
         const res = await api.get(`/assessments/${assessmentId}`);
+        if (reqSeq !== detailReqSeqRef.current) return;
         const detail = res.data?.data;
         setCurrentAssessment(detail);
 
@@ -255,6 +297,7 @@ export default function AssessmentPage() {
           setRemainingSeconds(Number(detail.time_limit_minutes) * 60);
         }
       } catch (err) {
+        if (reqSeq !== detailReqSeqRef.current) return;
         showNotice('error', err.response?.data?.message || 'Could not load assessment details');
       }
     },
@@ -274,7 +317,7 @@ export default function AssessmentPage() {
     try {
       const query = gradingFilter !== 'all' ? `?status=${gradingFilter}` : '';
       const res = await api.get(`/assessments/${selectedAssessmentId}/submissions${query}`);
-      const list = res.data?.data || [];
+      const list = Array.isArray(res.data?.data) ? res.data.data : [];
       setClassSubmissions(list);
 
       const initialInputs = {};
@@ -296,7 +339,6 @@ export default function AssessmentPage() {
     }
   }, [fetchClassSubmissions, user?.role]);
 
-  // Check if deadline has passed
   const isPastDeadline = useCallback((assessment) => {
     if (!assessment?.due_at) return false;
     return new Date() > new Date(assessment.due_at);
@@ -311,9 +353,7 @@ export default function AssessmentPage() {
       setIsQuizLocked(true);
 
       if (!isAutoTrigger && isPastDeadline(currentAssessment)) {
-        const msg = 'Submission rejected: Assessment deadline has passed!';
-        showNotice('error', msg);
-        window.alert(msg);
+        showNotice('error', 'Submission rejected: Assessment deadline has passed!');
         return;
       }
 
@@ -336,7 +376,6 @@ export default function AssessmentPage() {
         const errMsg =
           err.response?.data?.message || 'Submission failed: Deadline or attempt limit exceeded.';
         showNotice('error', errMsg);
-        window.alert(errMsg);
       } finally {
         setSubmitting(false);
       }
@@ -376,9 +415,7 @@ export default function AssessmentPage() {
   const handleStartQuiz = () => {
     if (!currentAssessment) return;
     if (isPastDeadline(currentAssessment)) {
-      const msg = 'Cannot start quiz: The deadline for this assessment has already passed!';
-      showNotice('error', msg);
-      window.alert(msg);
+      showNotice('error', 'Cannot start quiz: The deadline for this assessment has already passed!');
       return;
     }
     setQuizResult(null);
@@ -402,12 +439,30 @@ export default function AssessmentPage() {
   const handleFileInputChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showNotice(
+        'error',
+        'File exceeds the 500 KB inline attachment limit. Please upload to GitHub or Google Drive and paste the link below.'
+      );
+      e.target.value = '';
+      return;
+    }
+
     setSelectedFileName(file.name);
 
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setFileUrlInput(reader.result);
+        if (getSafeHref(reader.result)) {
+          setFileUrlInput(reader.result);
+        } else {
+          showNotice(
+            'error',
+            'Unsupported file format. Allowed formats: PDF, TXT, MD, ZIP, PNG, JPG.'
+          );
+          setSelectedFileName('');
+        }
       }
     };
     reader.readAsDataURL(file);
@@ -418,21 +473,20 @@ export default function AssessmentPage() {
     if (!currentAssessment || submitting) return;
 
     if (isPastDeadline(currentAssessment)) {
-      const msg = 'Submission rejected: The assignment deadline has passed!';
-      showNotice('error', msg);
-      window.alert(msg);
+      showNotice('error', 'Submission rejected: The assignment deadline has passed!');
       return;
     }
 
-    if (!fileUrlInput.trim()) {
-      showNotice('error', 'Please attach a file or provide a valid submission URL.');
+    const cleanUrl = fileUrlInput.trim();
+    if (!cleanUrl || !getSafeHref(cleanUrl)) {
+      showNotice('error', 'Please attach an allowed file or provide a valid http(s) URL.');
       return;
     }
 
     setSubmitting(true);
     try {
       await api.post(`/assessments/${currentAssessment.id}/submit-file`, {
-        file_url: fileUrlInput.trim()
+        file_url: cleanUrl
       });
       showNotice('success', 'Assignment file submitted successfully!');
       setFileUrlInput('');
@@ -440,9 +494,7 @@ export default function AssessmentPage() {
       fetchMySubmissions();
       setActiveTab('history');
     } catch (err) {
-      const errMsg = err.response?.data?.message || 'Failed to submit assignment.';
-      showNotice('error', errMsg);
-      window.alert(errMsg);
+      showNotice('error', err.response?.data?.message || 'Failed to submit assignment.');
     } finally {
       setSubmitting(false);
     }
@@ -463,7 +515,12 @@ export default function AssessmentPage() {
     const input = gradeInputs[submissionId] || {};
     const numericScore = Number(input.score);
 
-    if (input.score === '' || Number.isNaN(numericScore) || numericScore < 0 || numericScore > 100) {
+    if (
+      input.score === '' ||
+      Number.isNaN(numericScore) ||
+      numericScore < 0 ||
+      numericScore > 100
+    ) {
       showNotice('error', 'Please enter a valid score between 0 and 100.');
       return;
     }
@@ -487,13 +544,17 @@ export default function AssessmentPage() {
   // 10. Instructor Create Assessment handler
   const handleCreateAssessment = async (e) => {
     e.preventDefault();
+    if (creating) return;
     if (!selectedCourseId) {
       showNotice('error', 'Please select a course first.');
       return;
     }
+
+    setCreating(true);
     try {
       const payload = {
         ...newAssessment,
+        type: newAssessment.type === 'quiz' ? 'quiz' : 'file_upload',
         time_limit_minutes:
           newAssessment.type === 'quiz' ? Number(newAssessment.time_limit_minutes) || 15 : null,
         due_at: newAssessment.due_at ? new Date(newAssessment.due_at).toISOString() : null,
@@ -503,10 +564,13 @@ export default function AssessmentPage() {
       const created = res.data?.data;
       showNotice('success', 'New assessment created successfully!');
       setShowCreateModal(false);
+      setNewAssessment(JSON.parse(JSON.stringify(INITIAL_NEW_ASSESSMENT)));
       await fetchCourseAssessments(selectedCourseId);
       if (created?.id) setSelectedAssessmentId(created.id);
     } catch (err) {
       showNotice('error', err.response?.data?.message || 'Failed to create assessment.');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -533,12 +597,15 @@ export default function AssessmentPage() {
     (s) => s.assessment_id === currentAssessment?.id
   );
   const overdue = isPastDeadline(currentAssessment);
+  const previewSafeHref = previewSubmission?.file_url
+    ? getSafeHref(previewSubmission.file_url)
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Navigation Header */}
-      <header className="bg-slate-900 text-white px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 shadow-sm">
-        <div className="flex items-center gap-4">
+      <header className="bg-slate-900 text-white px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 shadow-sm">
+        <div className="flex items-center gap-3 sm:gap-4">
           <button
             type="button"
             onClick={() => navigate(-1)}
@@ -547,9 +614,7 @@ export default function AssessmentPage() {
             ← Back
           </button>
           <div>
-            <h1 className="text-base font-bold tracking-tight">
-              Assessment & Grading Center
-            </h1>
+            <h1 className="text-base font-bold tracking-tight">Assessment & Grading Center</h1>
             <p className="text-xs text-slate-400">
               Timed Auto-Graded Quizzes, File Submissions & Instructor Evaluation
             </p>
@@ -557,7 +622,7 @@ export default function AssessmentPage() {
         </div>
 
         {/* Sticky Countdown Timer in Corner when taking a Quiz */}
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           {currentAssessment?.type === 'quiz' && remainingSeconds !== null && (
             <div
               data-testid="quiz-countdown-timer"
@@ -582,12 +647,14 @@ export default function AssessmentPage() {
             {isInstructorOrAdmin && (
               <button
                 type="button"
+                data-testid="new-assessment-btn"
                 onClick={() => setShowCreateModal(true)}
                 className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold transition"
               >
                 + New Assessment
               </button>
             )}
+            <NotificationBell dark />
           </div>
         </div>
       </header>
@@ -597,7 +664,7 @@ export default function AssessmentPage() {
         <div
           role="alert"
           data-testid="assessment-toast-alert"
-          className={`mx-6 mt-4 px-4 py-3 rounded-lg border flex items-center justify-between text-sm font-medium shadow-sm ${
+          className={`mx-4 sm:mx-6 mt-4 px-4 py-3 rounded-lg border flex items-center justify-between text-sm font-medium shadow-sm ${
             toast.type === 'error'
               ? 'bg-red-50 border-red-300 text-red-800'
               : toast.type === 'warning'
@@ -617,7 +684,7 @@ export default function AssessmentPage() {
       )}
 
       {/* Main Content Layout */}
-      <div className="flex-1 max-w-7xl w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Sidebar: Course & Assessment Selector */}
         <aside className="lg:col-span-4 space-y-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
@@ -679,9 +746,7 @@ export default function AssessmentPage() {
                             {item.type === 'quiz' ? 'Timed Quiz' : 'File Assignment'}
                           </span>
                           {itemOverdue && (
-                            <span className="text-[10px] font-semibold text-red-600">
-                              Overdue
-                            </span>
+                            <span className="text-[10px] font-semibold text-red-600">Overdue</span>
                           )}
                         </div>
                         <span className="text-sm font-semibold text-slate-800 line-clamp-1">
@@ -734,6 +799,7 @@ export default function AssessmentPage() {
           <div className="bg-white rounded-xl border border-slate-200 p-1.5 flex flex-wrap gap-2 shadow-sm">
             <button
               type="button"
+              data-testid="assessment-tab-workspace"
               onClick={() => setActiveTab('workspace')}
               className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
                 activeTab === 'workspace'
@@ -745,6 +811,7 @@ export default function AssessmentPage() {
             </button>
             <button
               type="button"
+              data-testid="assessment-tab-history"
               onClick={() => {
                 setActiveTab('history');
                 fetchMySubmissions();
@@ -760,6 +827,7 @@ export default function AssessmentPage() {
             {isInstructorOrAdmin && (
               <button
                 type="button"
+                data-testid="assessment-tab-grading"
                 onClick={() => {
                   setActiveTab('grading');
                   fetchClassSubmissions();
@@ -785,11 +853,11 @@ export default function AssessmentPage() {
                 Select an assessment from the left panel to begin.
               </div>
             ) : (
-              <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-6">
+              <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-6">
                 {/* Assessment Metadata Header */}
                 <div className="border-b border-slate-200 pb-4 flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
                       <span className="text-xs font-bold uppercase px-2.5 py-0.5 rounded bg-slate-100 text-slate-800">
                         {currentAssessment.type === 'quiz'
                           ? 'Timed Multiple-Choice Quiz'
@@ -808,9 +876,7 @@ export default function AssessmentPage() {
                       {currentAssessment.title}
                     </h2>
                     {currentAssessment.description && (
-                      <p className="text-sm text-slate-600 mt-1">
-                        {currentAssessment.description}
-                      </p>
+                      <p className="text-sm text-slate-600 mt-1">{currentAssessment.description}</p>
                     )}
                   </div>
 
@@ -886,7 +952,10 @@ export default function AssessmentPage() {
 
                       <div className="flex items-center gap-3">
                         <div className="px-3 py-1.5 rounded bg-slate-800 font-mono text-base font-bold text-blue-400 border border-slate-700">
-                          ⏱ {formatTimeLeft(remainingSeconds ?? (currentAssessment.time_limit_minutes || 15) * 60)}
+                          ⏱{' '}
+                          {formatTimeLeft(
+                            remainingSeconds ?? (currentAssessment.time_limit_minutes || 15) * 60
+                          )}
                         </div>
                         {!quizStarted && (
                           <button
@@ -983,8 +1052,8 @@ export default function AssessmentPage() {
                         📌 Assignment Submission Instructions & Deadline Policy
                       </p>
                       <p>
-                        Attach your work file (PDF, ZIP, source code) or paste a direct link to your
-                        GitHub repository / Google Drive document before{' '}
+                        Attach your work file (PDF, TXT, MD, ZIP, PNG, JPG up to 500 KB) or paste a
+                        direct link to your GitHub repository / Google Drive document before{' '}
                         <strong>{formatDateTime(currentAssessment.due_at)}</strong>. Late
                         submissions after the deadline will be rejected.
                       </p>
@@ -992,10 +1061,11 @@ export default function AssessmentPage() {
 
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
-                        Option 1: Attach Local File
+                        Option 1: Attach Local File (Max 500 KB)
                       </label>
                       <input
                         type="file"
+                        accept=".pdf,.txt,.md,.zip,.png,.jpg,.jpeg"
                         onChange={handleFileInputChange}
                         className="block w-full text-xs text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
                       />
@@ -1012,6 +1082,7 @@ export default function AssessmentPage() {
                       </label>
                       <input
                         type="text"
+                        data-testid="submission-file-url-input"
                         value={fileUrlInput}
                         onChange={(e) => setFileUrlInput(e.target.value)}
                         placeholder="https://github.com/your-org/project-repo or file URL..."
@@ -1035,7 +1106,7 @@ export default function AssessmentPage() {
             )
           ) : activeTab === 'history' ? (
             /* STUDENT RESULTS & SUBMISSION HISTORY VIEW */
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
@@ -1055,29 +1126,32 @@ export default function AssessmentPage() {
                 <div className="space-y-3">
                   {mySubmissions.map((sub) => {
                     const isGraded = sub.score !== null && sub.score !== undefined;
+                    const safeHref = sub.file_url ? getSafeHref(sub.file_url) : null;
                     return (
                       <div
                         key={sub.id}
+                        data-testid={`history-row-${sub.id}`}
                         className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4"
                       >
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-200 text-slate-800">
-                              {sub.assessment?.type || 'Assessment'}
+                              {sub.assessment?.type === 'quiz' ? 'Quiz' : 'File Upload'}
                             </span>
                             <span className="text-xs text-slate-500">
-                              Attempt #{sub.attempt_no} • Submitted {formatDateTime(sub.submitted_at)}
+                              Attempt #{sub.attempt_no} • Submitted{' '}
+                              {formatDateTime(sub.submitted_at)}
                             </span>
                           </div>
                           <h4 className="text-sm font-bold text-slate-900">
                             {sub.assessment?.title || 'Assessment Submission'}
                           </h4>
-                          {sub.file_url && (
+                          {safeHref && (
                             <div className="text-xs">
                               <a
-                                href={sub.file_url}
+                                href={safeHref}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="text-blue-600 hover:underline font-medium"
                               >
                                 📎 View Submitted File / Artifact
@@ -1114,12 +1188,10 @@ export default function AssessmentPage() {
             </div>
           ) : (
             /* INSTRUCTOR GRADING TABLE VIEW */
-            <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    Instructor Grading Workspace
-                  </h2>
+                  <h2 className="text-lg font-bold text-slate-900">Instructor Grading Workspace</h2>
                   <p className="text-xs text-slate-500">
                     Assessment: <strong>{currentAssessment?.title || 'Select an assessment'}</strong>
                   </p>
@@ -1128,13 +1200,14 @@ export default function AssessmentPage() {
                 {/* Filter Ungraded / Graded / All */}
                 <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
                   {[
-                    { id: 'ungraded', label: '⏳ Ungraded (Chưa chấm)' },
-                    { id: 'graded', label: '✓ Graded (Đã chấm)' },
+                    { id: 'ungraded', label: '⏳ Ungraded' },
+                    { id: 'graded', label: '✓ Graded' },
                     { id: 'all', label: 'All Submissions' }
                   ].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
+                      data-testid={`grading-filter-${tab.id}`}
                       onClick={() => setGradingFilter(tab.id)}
                       className={`px-3 py-1.5 rounded-md text-xs font-bold transition ${
                         gradingFilter === tab.id
@@ -1150,7 +1223,7 @@ export default function AssessmentPage() {
 
               {classSubmissions.length === 0 ? (
                 <div className="py-10 text-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                  No submissions matching filter &ldquo;{gradingFilter}&rdquo;.
+                  No submissions matching filter “{gradingFilter}”.
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -1167,13 +1240,17 @@ export default function AssessmentPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <span className="text-sm font-bold text-slate-900">
-                              {sub.student?.fullName || sub.student?.full_name || sub.student?.email || 'Student'}
+                              {sub.student?.fullName ||
+                                sub.student?.full_name ||
+                                sub.student?.email ||
+                                'Student'}
                             </span>
                             <span className="text-xs text-slate-500 ml-2">
                               ({sub.student?.email || sub.user_id})
                             </span>
                             <div className="text-xs text-slate-500 mt-0.5">
-                              Attempt #{sub.attempt_no} • Submitted: {formatDateTime(sub.submitted_at)}
+                              Attempt #{sub.attempt_no} • Submitted:{' '}
+                              {formatDateTime(sub.submitted_at)}
                             </div>
                           </div>
 
@@ -1185,7 +1262,7 @@ export default function AssessmentPage() {
                                   : 'bg-amber-100 text-amber-800'
                               }`}
                             >
-                              {isGraded ? `Graded: ${sub.score}/100` : 'Ungraded (Chưa chấm)'}
+                              {isGraded ? `Graded: ${sub.score}/100` : 'Ungraded'}
                             </span>
 
                             {sub.file_url && (
@@ -1207,6 +1284,7 @@ export default function AssessmentPage() {
                             </label>
                             <input
                               type="number"
+                              data-testid="grading-score-input"
                               min="0"
                               max="100"
                               step="0.5"
@@ -1223,6 +1301,7 @@ export default function AssessmentPage() {
                             </label>
                             <input
                               type="text"
+                              data-testid="grading-feedback-input"
                               value={input.feedback}
                               onChange={(e) =>
                                 handleGradeChange(sub.id, 'feedback', e.target.value)
@@ -1235,6 +1314,7 @@ export default function AssessmentPage() {
                           <div className="md:col-span-3 flex items-end">
                             <button
                               type="button"
+                              data-testid="save-grade-btn"
                               disabled={gradingId === sub.id}
                               onClick={() => handleSaveGrade(sub.id)}
                               className="w-full py-2 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition disabled:bg-slate-400"
@@ -1271,24 +1351,34 @@ export default function AssessmentPage() {
             </div>
             <div className="p-4 bg-slate-50 rounded-lg border border-slate-200 text-xs break-all space-y-3">
               <p className="font-semibold text-slate-700">File URL / Artifact Reference:</p>
-              <a
-                href={previewSubmission.file_url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-blue-600 underline font-medium block"
-              >
-                {previewSubmission.file_url?.slice(0, 180)}
-              </a>
+              {previewSafeHref ? (
+                <a
+                  href={previewSafeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 underline font-medium block"
+                >
+                  {previewSafeHref.startsWith('data:')
+                    ? 'Inline Uploaded Attachment (Click to open/download)'
+                    : previewSafeHref.slice(0, 180)}
+                </a>
+              ) : (
+                <p className="text-red-600 font-semibold">
+                  Blocked unsafe or invalid submission URL.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
-              <a
-                href={previewSubmission.file_url}
-                target="_blank"
-                rel="noreferrer"
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold"
-              >
-                Open in New Tab ↗
-              </a>
+              {previewSafeHref && (
+                <a
+                  href={previewSafeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold"
+                >
+                  Open in New Tab ↗
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => setPreviewSubmission(null)}
@@ -1309,9 +1399,7 @@ export default function AssessmentPage() {
             className="bg-white rounded-xl max-w-2xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-base font-bold text-slate-900">
-                Create Course Assessment
-              </h3>
+              <h3 className="text-base font-bold text-slate-900">Create Course Assessment</h3>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
@@ -1326,26 +1414,20 @@ export default function AssessmentPage() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">Type</label>
                 <select
                   value={newAssessment.type}
-                  onChange={(e) =>
-                    setNewAssessment((p) => ({ ...p, type: e.target.value }))
-                  }
+                  onChange={(e) => setNewAssessment((p) => ({ ...p, type: e.target.value }))}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
                 >
                   <option value="quiz">Timed Multiple-Choice Quiz</option>
-                  <option value="assignment">File Upload Assignment</option>
+                  <option value="file_upload">File Upload Assignment</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Title
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Title</label>
                 <input
                   type="text"
                   required
                   value={newAssessment.title}
-                  onChange={(e) =>
-                    setNewAssessment((p) => ({ ...p, title: e.target.value }))
-                  }
+                  onChange={(e) => setNewAssessment((p) => ({ ...p, title: e.target.value }))}
                   placeholder="Quiz / Assignment Title"
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
                 />
@@ -1373,9 +1455,7 @@ export default function AssessmentPage() {
                 </div>
               )}
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Pass Score
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Pass Score</label>
                 <input
                   type="number"
                   min="0"
@@ -1388,15 +1468,11 @@ export default function AssessmentPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Deadline
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Deadline</label>
                 <input
                   type="datetime-local"
                   value={newAssessment.due_at}
-                  onChange={(e) =>
-                    setNewAssessment((p) => ({ ...p, due_at: e.target.value }))
-                  }
+                  onChange={(e) => setNewAssessment((p) => ({ ...p, due_at: e.target.value }))}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -1442,9 +1518,10 @@ export default function AssessmentPage() {
                           checked={a.is_correct}
                           onChange={() => {
                             const updated = [...newAssessment.questions];
-                            updated[qIdx].answers = updated[qIdx].answers.map(
-                              (ans, i) => ({ ...ans, is_correct: i === aIdx })
-                            );
+                            updated[qIdx].answers = updated[qIdx].answers.map((ans, i) => ({
+                              ...ans,
+                              is_correct: i === aIdx
+                            }));
                             setNewAssessment((p) => ({ ...p, questions: updated }));
                           }}
                         />
@@ -1477,9 +1554,10 @@ export default function AssessmentPage() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold"
+                disabled={creating}
+                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-400 text-white text-xs font-bold"
               >
-                Save Assessment
+                {creating ? 'Saving...' : 'Save Assessment'}
               </button>
             </div>
           </form>
