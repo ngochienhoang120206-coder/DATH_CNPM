@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 
 const formatTimeAgo = (isoDate) => {
   if (!isoDate) return '';
@@ -13,6 +14,7 @@ const formatTimeAgo = (isoDate) => {
 
 export default function NotificationBell({ dark = true }) {
   const navigate = useNavigate();
+  const { user } = useAuth() || {};
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
@@ -20,6 +22,7 @@ export default function NotificationBell({ dark = true }) {
   const dropdownRef = useRef(null);
 
   const fetchNotifications = useCallback(async () => {
+    if (!user) return;
     try {
       setLoading(true);
       const res = await api.get('/notifications');
@@ -31,17 +34,22 @@ export default function NotificationBell({ dark = true }) {
           : items.filter((n) => !n.is_read).length;
       setUnreadCount(unread);
     } catch (_err) {
-      // Silent fail when unauthenticated
+      // Ignore transient network errors
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
+    if (!user) {
+      setNotifications([]);
+      setUnreadCount(0);
+      return undefined;
+    }
     fetchNotifications();
     const timer = setInterval(fetchNotifications, 30000);
     return () => clearInterval(timer);
-  }, [fetchNotifications]);
+  }, [user, fetchNotifications]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -62,7 +70,7 @@ export default function NotificationBell({ dark = true }) {
         );
         setUnreadCount((prev) => Math.max(0, prev - 1));
       }
-      if (notif.link) {
+      if (typeof notif.link === 'string' && notif.link.startsWith('/')) {
         setIsOpen(false);
         navigate(notif.link);
       }
@@ -80,6 +88,8 @@ export default function NotificationBell({ dark = true }) {
       // Ignore error
     }
   };
+
+  if (!user) return null;
 
   return (
     <div className="relative inline-block text-left" ref={dropdownRef}>
@@ -139,9 +149,7 @@ export default function NotificationBell({ dark = true }) {
             {loading && notifications.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">Loading notifications...</div>
             ) : notifications.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No notifications yet.
-              </div>
+              <div className="p-6 text-center text-xs text-slate-500">No notifications yet.</div>
             ) : (
               notifications.map((n) => (
                 <button
@@ -158,9 +166,6 @@ export default function NotificationBell({ dark = true }) {
                     }`}
                   />
                   <div className="flex-1 min-w-0">
-                    {n.title && (
-                      <p className="text-xs font-bold text-slate-900 truncate">{n.title}</p>
-                    )}
                     <p className="text-xs text-slate-700 leading-relaxed break-words">
                       {n.message}
                     </p>

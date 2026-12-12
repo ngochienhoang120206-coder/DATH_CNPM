@@ -50,62 +50,211 @@ const toByteArray = (raw) => {
   }
 };
 
+const isAuthorizedInRoom = (socket, sessionId) =>
+  Boolean(sessionId && socket.sessionId === sessionId && socket.rooms.has(sessionId));
+
 module.exports = function initClassroomSocket(io) {
   const activeSessions = new Map(); // sessionId -> { courseId, hostId, codeSnapshot, notesSnapshot }
+  const roomCache = new Map(); // sessionId -> hot in-memory state + ordered Redis writeQueue
+
+  const ensureRoomState = (sessionId) => {
+    let room = roomCache.get(sessionId);
+    if (!room) {
+      room = {
+        hydrated: false,
+        hydratePromise: null,
+        strokes: [],
+        lastSerialized: null,
+        pendingStrokes: [],
+        wbFlushScheduled: false,
+        yjsState: null,
+        yjsFlushScheduled: false,
+        notes: '',
+        notesFlushScheduled: false,
+        writeQueue: Promise.resolve()
+      };
+      roomCache.set(sessionId, room);
+    }
+    return room;
+  };
+
+  const enqueueRoomTask = (sessionId, taskFn) => {
+    const room = ensureRoomState(sessionId);
+    room.writeQueue = room.writeQueue
+      .then(() => taskFn(room))
+      .catch((err) => {
+        console.error(`Redis writeQueue error [${sessionId}]:`, err.message);
+      });
+    return room.writeQueue;
+  };
+
+  const scheduleWhiteboardFlush = (sessionId) => {
+    const room = ensureRoomState(sessionId);
+    if (room.wbFlushScheduled) return;
+    room.wbFlushScheduled = true;
+    enqueueRoomTask(sessionId, async (r) => {
+      r.wbFlushScheduled = false;
+      if (!r.pendingStrokes.length) return;
+      const batch = r.pendingStrokes.splice(0, r.pendingStrokes.length);
+      const key = `room:${sessionId}:whiteboard`;
+      await redis.pipeline().rpush(key, ...batch).expire(key, ROOM_TTL_SECONDS).exec();
+    });
+  };
+
+  const scheduleYjsFlush = (sessionId) => {
+    const room = ensureRoomState(sessionId);
+    if (room.yjsFlushScheduled) return;
+    room.yjsFlushScheduled = true;
+    enqueueRoomTask(sessionId, async (r) => {
+      r.yjsFlushScheduled = false;
+      if (!r.yjsState || r.yjsState.length === 0) return;
+      await redis.set(`room:${sessionId}:yjs`, JSON.stringify(r.yjsState), 'EX', ROOM_TTL_SECONDS);
+    });
+  };
+
+  const scheduleNotesFlush = (sessionId) => {
+    const room = ensureRoomState(sessionId);
+    if (room.notesFlushScheduled) return;
+    room.notesFlushScheduled = true;
+    enqueueRoomTask(sessionId, async (r) => {
+      r.notesFlushScheduled = false;
+      await redis.set(`room:${sessionId}:notes`, r.notes || '', 'EX', ROOM_TTL_SECONDS);
+    });
+  };
+
+  const hydrateRoomFromStorage = async (sessionId) => {
+    const room = ensureRoomState(sessionId);
+    if (room.hydrated) return room;
+    if (room.hydratePromise) return room.hydratePromise;
+
+    room.hydratePromise = (async () => {
+      const [strokes, rawYjs, notes] = await Promise.all([
+        redis.lrange(`room:${sessionId}:whiteboard`, 0, -1),
+        redis.get(`room:${sessionId}:yjs`),
+        redis.get(`room:${sessionId}:notes`)
+      ]);
+
+      let whiteboard = [];
+      for (const s of strokes) {
+        try {
+          whiteboard.push(JSON.parse(s));
+        } catch (_e) {
+          // Ignore malformed stroke entry
+        }
+      }
+
+      let yjsState = toByteArray(rawYjs);
+      let resolvedNotes = notes || '';
+
+      // Fallback to PostgreSQL sessions table if Redis cache is empty
+      if (whiteboard.length === 0 && !yjsState && !resolvedNotes && UUID_REGEX.test(sessionId)) {
+        const dbSession = await prisma.sessions
+          .findFirst({
+            where: {
+              OR: [{ id: sessionId }, { course_id: sessionId }],
+              isDeleted: false
+            },
+            orderBy: { started_at: 'desc' }
+          })
+          .catch(() => null);
+
+        if (dbSession) {
+          if (Array.isArray(dbSession.whiteboard_snapshot)) {
+            whiteboard = dbSession.whiteboard_snapshot;
+          }
+          if (dbSession.notes_snapshot) {
+            resolvedNotes = dbSession.notes_snapshot;
+          }
+        }
+      }
+
+      if (whiteboard.length > 0) {
+        room.strokes = [...whiteboard, ...room.strokes];
+        room.lastSerialized = JSON.stringify(room.strokes[room.strokes.length - 1]);
+      }
+
+      if (yjsState && yjsState.length > 0) {
+        if (Y && room.yjsState && room.yjsState.length > 0) {
+          try {
+            const merged = Y.mergeUpdates([
+              new Uint8Array(yjsState),
+              new Uint8Array(room.yjsState)
+            ]);
+            room.yjsState = Array.from(merged);
+          } catch (_e) {
+            room.yjsState = yjsState;
+          }
+        } else if (!room.yjsState) {
+          room.yjsState = yjsState;
+        }
+      }
+
+      if (!room.notes && resolvedNotes) {
+        room.notes = resolvedNotes;
+      }
+
+      room.hydrated = true;
+      room.hydratePromise = null;
+      return room;
+    })();
+
+    return room.hydratePromise;
+  };
 
   const getRoomSnapshot = async (sessionId) => {
-    const [strokes, rawYjs, notes] = await Promise.all([
-      redis.lrange(`room:${sessionId}:whiteboard`, 0, -1),
-      redis.get(`room:${sessionId}:yjs`),
-      redis.get(`room:${sessionId}:notes`)
-    ]);
-
-    let whiteboard = [];
-    for (const s of strokes) {
-      try {
-        whiteboard.push(JSON.parse(s));
-      } catch (_e) {
-        // Ignore malformed stroke entry
-      }
-    }
-
-    let yjsState = toByteArray(rawYjs);
-    let resolvedNotes = notes || '';
-
-    // Fallback to PostgreSQL sessions table if Redis cache is empty
-    if (whiteboard.length === 0 && !yjsState && !resolvedNotes && UUID_REGEX.test(sessionId)) {
-      const dbSession = await prisma.sessions
-        .findFirst({
-          where: {
-            OR: [{ id: sessionId }, { course_id: sessionId }],
-            isDeleted: false
-          },
-          orderBy: { started_at: 'desc' }
-        })
-        .catch(() => null);
-
-      if (dbSession) {
-        if (Array.isArray(dbSession.whiteboard_snapshot)) {
-          whiteboard = dbSession.whiteboard_snapshot;
-        }
-        if (dbSession.notes_snapshot) {
-          resolvedNotes = dbSession.notes_snapshot;
-        }
-      }
-    }
-
+    const room = await hydrateRoomFromStorage(sessionId);
     return {
       sessionId,
-      whiteboard,
-      yjsState,
-      notes: resolvedNotes,
+      whiteboard: [...room.strokes],
+      yjsState: room.yjsState ? [...room.yjsState] : null,
+      notes: room.notes || '',
       syncedAt: new Date().toISOString()
     };
+  };
+
+  const resolveCourseForRoom = async (sessionId, courseId) => {
+    if (courseId && UUID_REGEX.test(String(courseId))) {
+      const course = await prisma.courses.findFirst({
+        where: { id: String(courseId), isDeleted: false },
+        select: { id: true, instructor_id: true }
+      });
+      if (course) return course;
+    }
+
+    if (sessionId && UUID_REGEX.test(String(sessionId))) {
+      const course = await prisma.courses.findFirst({
+        where: { id: String(sessionId), isDeleted: false },
+        select: { id: true, instructor_id: true }
+      });
+      if (course) return course;
+
+      const existingSession = await prisma.sessions.findFirst({
+        where: { id: String(sessionId), isDeleted: false },
+        select: {
+          course: {
+            select: { id: true, instructor_id: true, isDeleted: true }
+          }
+        }
+      });
+      if (existingSession?.course && !existingSession.course.isDeleted) {
+        return {
+          id: existingSession.course.id,
+          instructor_id: existingSession.course.instructor_id
+        };
+      }
+    }
+
+    return null;
   };
 
   const persistSnapshotToDatabase = async (sessionId, extra = {}) => {
     if (!sessionId) return null;
     try {
+      const room = roomCache.get(sessionId);
+      if (room) {
+        await room.writeQueue;
+      }
+
       const meta = activeSessions.get(sessionId) || {};
       const snapshot = await getRoomSnapshot(sessionId);
 
@@ -133,19 +282,7 @@ module.exports = function initClassroomSocket(io) {
           ? meta.notesSnapshot
           : snapshot.notes;
 
-      let course = null;
-      const candidateCourseId = extra.courseId || meta.courseId || sessionId;
-      if (UUID_REGEX.test(candidateCourseId)) {
-        course = await prisma.courses.findFirst({
-          where: { id: candidateCourseId, isDeleted: false }
-        });
-      }
-      if (!course) {
-        course = await prisma.courses.findFirst({
-          where: { isDeleted: false },
-          orderBy: { createdAt: 'asc' }
-        });
-      }
+      const course = await resolveCourseForRoom(sessionId, extra.courseId || meta.courseId);
       if (!course) return null;
 
       const hostId = extra.hostId || meta.hostId || course.instructor_id;
@@ -224,36 +361,64 @@ module.exports = function initClassroomSocket(io) {
 
   io.use(async (socket, next) => {
     try {
+      let candidateUser = null;
       const { ticket, token } = socket.handshake.auth || {};
+
       if (ticket) {
         const rawUser = await redis.get(`socket_ticket:${ticket}`);
         if (rawUser) {
           await redis.del(`socket_ticket:${ticket}`);
           await redis.set(`socket_session:${ticket}`, rawUser, 'EX', ROOM_TTL_SECONDS);
-          socket.user = JSON.parse(rawUser);
-          return next();
-        }
-
-        const reconnectUser = await redis.get(`socket_session:${ticket}`);
-        if (reconnectUser) {
-          socket.user = JSON.parse(reconnectUser);
-          return next();
+          candidateUser = JSON.parse(rawUser);
+        } else {
+          const reconnectUser = await redis.get(`socket_session:${ticket}`);
+          if (reconnectUser) {
+            candidateUser = JSON.parse(reconnectUser);
+          }
         }
       }
 
-      const jwtToken = token || parseCookieToken(socket.handshake.headers?.cookie);
-      if (jwtToken) {
-        const decoded = jwt.verify(jwtToken, getJwtSecret());
-        socket.user = {
-          id: decoded.id || decoded.userId,
-          email: decoded.email,
-          fullName: decoded.fullName || decoded.full_name || decoded.email,
-          role: decoded.role
-        };
-        return next();
+      if (!candidateUser) {
+        const jwtToken = token || parseCookieToken(socket.handshake.headers?.cookie);
+        if (jwtToken) {
+          const decoded = jwt.verify(jwtToken, getJwtSecret());
+          candidateUser = {
+            id: decoded.id || decoded.userId,
+            email: decoded.email,
+            fullName: decoded.fullName || decoded.full_name || decoded.email,
+            role: decoded.role
+          };
+        }
       }
 
-      return next(new Error('UNAUTHORIZED_SOCKET'));
+      if (!candidateUser?.id || !UUID_REGEX.test(String(candidateUser.id))) {
+        return next(new Error('UNAUTHORIZED_SOCKET'));
+      }
+
+      const dbUser = await prisma.users.findFirst({
+        where: { id: String(candidateUser.id), isDeleted: false },
+        select: {
+          id: true,
+          email: true,
+          full_name: true,
+          status: true,
+          role: { select: { name: true } }
+        }
+      });
+
+      if (!dbUser || dbUser.status === 'banned') {
+        return next(new Error('UNAUTHORIZED_SOCKET'));
+      }
+
+      socket.user = {
+        id: dbUser.id,
+        email: dbUser.email,
+        fullName: candidateUser.fullName || dbUser.full_name || dbUser.email,
+        full_name: dbUser.full_name,
+        role: dbUser.role?.name || candidateUser.role
+      };
+
+      return next();
     } catch (_err) {
       return next(new Error('UNAUTHORIZED_SOCKET'));
     }
@@ -278,40 +443,26 @@ module.exports = function initClassroomSocket(io) {
 
   io.on('connection', (socket) => {
     const handleJoinOrSync = async ({ sessionId, courseId } = {}) => {
-      if (!sessionId) return;
-      try {
-        if (socket.user?.role === 'student') {
-          const checkCourseId =
-            courseId && UUID_REGEX.test(courseId)
-              ? courseId
-              : UUID_REGEX.test(sessionId)
-              ? sessionId
-              : null;
+      const roomId = sessionId || courseId;
+      if (!roomId) return;
 
-          let enrolled = null;
-          if (checkCourseId) {
-            const courseExists = await prisma.courses.findFirst({
-              where: { id: checkCourseId, isDeleted: false }
-            });
-            if (courseExists) {
-              enrolled = await prisma.enrollments.findFirst({
-                where: {
-                  user_id: socket.user.id,
-                  course_id: checkCourseId,
-                  status: 'enrolled',
-                  isDeleted: false
-                }
-              });
-            } else {
-              enrolled = await prisma.enrollments.findFirst({
-                where: { user_id: socket.user.id, status: 'enrolled', isDeleted: false }
-              });
-            }
-          } else {
-            enrolled = await prisma.enrollments.findFirst({
-              where: { user_id: socket.user.id, status: 'enrolled', isDeleted: false }
-            });
+      try {
+        const resolvedCourse = await resolveCourseForRoom(roomId, courseId);
+
+        if (socket.user?.role === 'student') {
+          if (!resolvedCourse) {
+            socket.emit('room:error', { message: 'Forbidden: Course session not found' });
+            return socket.disconnect();
           }
+
+          const enrolled = await prisma.enrollments.findFirst({
+            where: {
+              user_id: socket.user.id,
+              course_id: resolvedCourse.id,
+              status: { in: ['enrolled', 'completed'] },
+              isDeleted: false
+            }
+          });
 
           if (!enrolled) {
             socket.emit('room:error', { message: 'Forbidden: Not enrolled in this course' });
@@ -319,21 +470,25 @@ module.exports = function initClassroomSocket(io) {
           }
         }
 
-        socket.sessionId = sessionId;
-        const prevMeta = activeSessions.get(sessionId) || {};
-        activeSessions.set(sessionId, {
+        if (socket.sessionId && socket.sessionId !== roomId) {
+          await socket.leave(socket.sessionId);
+        }
+
+        socket.sessionId = roomId;
+        const prevMeta = activeSessions.get(roomId) || {};
+        activeSessions.set(roomId, {
           ...prevMeta,
-          courseId: courseId || prevMeta.courseId || sessionId,
+          courseId: resolvedCourse?.id || courseId || prevMeta.courseId || roomId,
           hostId:
             socket.user?.role === 'instructor'
               ? socket.user.id
-              : prevMeta.hostId || socket.user?.id
+              : prevMeta.hostId || resolvedCourse?.instructor_id || socket.user?.id
         });
 
-        await socket.join(sessionId);
+        await socket.join(roomId);
 
-        const snapshot = await getRoomSnapshot(sessionId);
-        const participants = await broadcastParticipants(sessionId);
+        const snapshot = await getRoomSnapshot(roomId);
+        const participants = await broadcastParticipants(roomId);
 
         socket.emit('whiteboard:clear');
         socket.emit('room:state-sync', {
@@ -342,7 +497,7 @@ module.exports = function initClassroomSocket(io) {
           participants
         });
 
-        socket.to(sessionId).emit('room:user-joined', socket.user);
+        socket.to(roomId).emit('room:user-joined', socket.user);
       } catch (err) {
         console.error('room:join/sync error:', err.message);
       }
@@ -352,17 +507,19 @@ module.exports = function initClassroomSocket(io) {
     socket.on('room:reconnect', handleJoinOrSync);
     socket.on('room:sync-request', handleJoinOrSync);
 
-    socket.on('whiteboard:draw', async ({ sessionId, fabricObject, sentAt }) => {
-      if (!sessionId || !fabricObject) return;
+    socket.on('whiteboard:draw', ({ sessionId, fabricObject, sentAt } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId) || !fabricObject) return;
       try {
-        const key = `room:${sessionId}:whiteboard`;
+        const room = ensureRoomState(sessionId);
         const serialized = JSON.stringify(fabricObject);
-        const lastStroke = await redis.lindex(key, -1);
 
-        if (lastStroke !== serialized) {
-          await redis.rpush(key, serialized);
+        if (room.lastSerialized !== serialized) {
+          room.strokes.push(fabricObject);
+          room.lastSerialized = serialized;
+          room.pendingStrokes.push(serialized);
+          scheduleWhiteboardFlush(sessionId);
         }
-        await redis.expire(key, ROOM_TTL_SECONDS);
+
         socket.to(sessionId).emit('whiteboard:draw', {
           fabricObject,
           sentAt: sentAt ?? null,
@@ -373,59 +530,75 @@ module.exports = function initClassroomSocket(io) {
       }
     });
 
-    socket.on('whiteboard:snapshot', async ({ sessionId, objects }) => {
-      if (!sessionId || !Array.isArray(objects)) return;
+    socket.on('whiteboard:snapshot', ({ sessionId, objects } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId) || !Array.isArray(objects)) return;
       try {
-        const key = `room:${sessionId}:whiteboard`;
-        await redis.del(key);
-        if (objects.length > 0) {
-          await redis.rpush(key, ...objects.map((obj) => JSON.stringify(obj)));
-          await redis.expire(key, ROOM_TTL_SECONDS);
-        }
+        const room = ensureRoomState(sessionId);
+        const serializedList = objects.map((obj) => JSON.stringify(obj));
+
+        room.strokes = [...objects];
+        room.pendingStrokes = [];
+        room.lastSerialized = serializedList.length
+          ? serializedList[serializedList.length - 1]
+          : null;
+
         socket.to(sessionId).emit('whiteboard:clear');
         socket.to(sessionId).emit('room:state-sync', {
           sessionId,
           whiteboard: objects,
           replaceCanvas: true
         });
+
+        enqueueRoomTask(sessionId, async () => {
+          const key = `room:${sessionId}:whiteboard`;
+          const pipe = redis.pipeline().del(key);
+          if (serializedList.length > 0) {
+            pipe.rpush(key, ...serializedList).expire(key, ROOM_TTL_SECONDS);
+          }
+          await pipe.exec();
+        });
       } catch (err) {
         console.error('whiteboard:snapshot error:', err.message);
       }
     });
 
-    socket.on('whiteboard:clear', async ({ sessionId }) => {
-      if (!sessionId) return;
+    socket.on('whiteboard:clear', ({ sessionId } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId)) return;
       try {
-        await redis.del(`room:${sessionId}:whiteboard`);
+        const room = ensureRoomState(sessionId);
+        room.strokes = [];
+        room.pendingStrokes = [];
+        room.lastSerialized = null;
+
         socket.to(sessionId).emit('whiteboard:clear');
+
+        enqueueRoomTask(sessionId, async () => {
+          await redis.del(`room:${sessionId}:whiteboard`);
+        });
       } catch (err) {
         console.error('whiteboard:clear error:', err.message);
       }
     });
 
-    socket.on('code:yjs-update', async ({ sessionId, update, codeSnapshot, sentAt }) => {
-      if (!sessionId || !update) return;
+    socket.on('code:yjs-update', ({ sessionId, update, codeSnapshot, sentAt } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId) || !update) return;
       try {
         const incomingArray = toByteArray(update);
         if (!incomingArray) return;
 
-        const key = `room:${sessionId}:yjs`;
-        let finalArray = incomingArray;
-
-        if (Y) {
-          const existingRaw = await redis.get(key);
-          const existingArray = toByteArray(existingRaw);
-          if (existingArray && existingArray.length > 0) {
-            try {
-              const merged = Y.mergeUpdates([
-                new Uint8Array(existingArray),
-                new Uint8Array(incomingArray)
-              ]);
-              finalArray = Array.from(merged);
-            } catch (_e) {
-              finalArray = incomingArray;
-            }
+        const room = ensureRoomState(sessionId);
+        if (Y && room.yjsState && room.yjsState.length > 0) {
+          try {
+            const merged = Y.mergeUpdates([
+              new Uint8Array(room.yjsState),
+              new Uint8Array(incomingArray)
+            ]);
+            room.yjsState = Array.from(merged);
+          } catch (_e) {
+            room.yjsState = incomingArray;
           }
+        } else {
+          room.yjsState = incomingArray;
         }
 
         if (typeof codeSnapshot === 'string') {
@@ -433,19 +606,20 @@ module.exports = function initClassroomSocket(io) {
           activeSessions.set(sessionId, { ...prevMeta, codeSnapshot });
         }
 
-        await redis.set(key, JSON.stringify(finalArray), 'EX', ROOM_TTL_SECONDS);
         socket.to(sessionId).emit('code:yjs-update', {
-          update: finalArray,
+          update: incomingArray,
           sentAt: sentAt ?? null,
           senderId: socket.user?.id || socket.id
         });
+
+        scheduleYjsFlush(sessionId);
       } catch (err) {
         console.error('code:yjs-update error:', err.message);
       }
     });
 
-    socket.on('code:awareness', ({ sessionId, cursor }) => {
-      if (!sessionId || !socket.user) return;
+    socket.on('code:awareness', ({ sessionId, cursor } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId) || !socket.user) return;
       io.to(sessionId).emit('code:awareness', {
         userId: socket.user.id,
         fullName: socket.user.fullName || socket.user.full_name || socket.user.email,
@@ -453,23 +627,30 @@ module.exports = function initClassroomSocket(io) {
       });
     });
 
-    socket.on('notes:update', async ({ sessionId, notes }) => {
-      if (!sessionId) return;
+    socket.on('notes:update', ({ sessionId, notes } = {}) => {
+      if (!isAuthorizedInRoom(socket, sessionId)) return;
       try {
-        const key = `room:${sessionId}:notes`;
         const cleanNotes = notes || '';
+        const room = ensureRoomState(sessionId);
+        room.notes = cleanNotes;
+
         const prevMeta = activeSessions.get(sessionId) || {};
         activeSessions.set(sessionId, { ...prevMeta, notesSnapshot: cleanNotes });
 
-        await redis.set(key, cleanNotes, 'EX', ROOM_TTL_SECONDS);
         socket.to(sessionId).emit('notes:update', { notes: cleanNotes });
+        scheduleNotesFlush(sessionId);
       } catch (err) {
         console.error('notes:update error:', err.message);
       }
     });
 
     socket.on('room:end-session', async ({ sessionId, codeSnapshot, notesSnapshot } = {}, ack) => {
-      if (!sessionId) return;
+      if (!isAuthorizedInRoom(socket, sessionId)) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: 'Forbidden: Not authorized in this classroom session' });
+        }
+        return;
+      }
       try {
         const savedRecord = await persistSnapshotToDatabase(sessionId, {
           codeSnapshot,
@@ -477,6 +658,7 @@ module.exports = function initClassroomSocket(io) {
           endedAt: new Date()
         });
         activeSessions.delete(sessionId);
+        roomCache.delete(sessionId);
         io.to(sessionId).emit('room:session-saved', {
           sessionId,
           savedRecordId: savedRecord?.id || sessionId
@@ -494,11 +676,13 @@ module.exports = function initClassroomSocket(io) {
 
     socket.on('disconnect', async () => {
       if (socket.sessionId) {
+        const sid = socket.sessionId;
         try {
-          const remaining = await broadcastParticipants(socket.sessionId);
-          if (remaining.length === 0) {
-            await persistSnapshotToDatabase(socket.sessionId);
-            activeSessions.delete(socket.sessionId);
+          const remaining = await broadcastParticipants(sid);
+          if (remaining.length === 0 && activeSessions.has(sid)) {
+            await persistSnapshotToDatabase(sid);
+            activeSessions.delete(sid);
+            roomCache.delete(sid);
           }
         } catch (_e) {
           // Ignore disconnect broadcast errors

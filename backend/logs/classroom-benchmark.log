@@ -1,23 +1,23 @@
-ISSUE #20 BENCHMARK LOG - 2026-11-12T08:47:31.596Z
-Session ID: e409b53d-98bb-499b-b9b5-f7c9544917fe
+ISSUE #20 BENCHMARK LOG - 2026-12-06T15:25:33.608Z
+Session ID: d15baa87-450b-46b5-a646-cbd6c93a5e81
 Overall Verdict: PASS
 
 [
   {
     "Metric": "WebSocket End-to-End Sync Latency (Overall)",
-    "Measured": "Avg: 2.17 ms | P95: 3.65 ms | Max: 5.16 ms (240 msgs)",
+    "Measured": "Avg: 4.16 ms | P95: 7.1 ms | Max: 14.46 ms (240 msgs)",
     "Target": "Avg < 100 ms, Max <= 1000 ms",
     "Verdict": "PASS"
   },
   {
     "Metric": "Fabric.js Whiteboard Broadcast Latency",
-    "Measured": "Min: 1.54 ms | Avg: 2.44 ms | P95: 4.73 ms",
+    "Measured": "Min: 1.24 ms | Avg: 4.42 ms | P95: 7.22 ms",
     "Target": "< 100 ms",
     "Verdict": "PASS"
   },
   {
     "Metric": "Yjs CRDT Code Editor Sync Latency",
-    "Measured": "Min: 1.23 ms | Avg: 1.84 ms | P95: 2.8 ms",
+    "Measured": "Min: 0.96 ms | Avg: 3.86 ms | P95: 6.44 ms",
     "Target": "< 100 ms",
     "Verdict": "PASS"
   },
@@ -29,13 +29,13 @@ Overall Verdict: PASS
   },
   {
     "Metric": "5s Network Drop & Redis/PostgreSQL Recovery",
-    "Measured": "Offline: 5107.77 ms | Resync: 6.46 ms | DB Saved: true",
+    "Measured": "Offline: 5083.85 ms | Resync: 1121.27 ms | DB Saved: true",
     "Target": "100% State Recovery & DB Persistence",
     "Verdict": "PASS"
   },
   {
     "Metric": "Backend Node.js Server CPU & RAM Usage",
-    "Measured": "Avg CPU: 0.18% (Peak: 3.95%) | Avg RAM: 88.83 MB",
+    "Measured": "Avg CPU: 0.37% (Peak: 3.07%) | Avg RAM: 82.91 MB",
     "Target": "Server CPU < 30%",
     "Verdict": "PASS"
   }
