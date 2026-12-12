@@ -11,7 +11,7 @@
 
 | Test Layer | Framework / Command | Suites / Specs | Passed | Failed | Execution Time |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| **Backend Unit & Integration** | Jest + Supertest (`cd backend && npm test`) | 2 suites (`auth-rbac.test.js`, `core-lms-integration.test.js`) | **28** | 0 | — |
+| **Backend Unit & Integration** | Jest + Supertest (`cd backend && npm test`) | 2 suites (`auth-rbac.test.js`, `core-lms-integration.test.js`) | **28** | 0 | 37.21 s |
 | **Frontend End-to-End (E2E)** | Playwright Chromium (`cd frontend && npx playwright test`) | 6 specs (`frontend/e2e/lms-e2e.spec.js`) | **6** | 0 | 1.3 min |
 | **Real-Time Load & Sync Benchmark** | Socket.io + Yjs + Fabric.js (`backend/logs/classroom-benchmark-summary.md`) | 4 concurrent clients + 5s disconnect recovery | **PASS** | 0 | — |
 
