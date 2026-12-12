@@ -3,7 +3,10 @@ import api from './api';
 
 export async function connectClassroomSocket() {
   const { data } = await api.get('/auth/socket-ticket');
-  const rawUrl = import.meta.env.VITE_SOCKET_URL || 'https://dath-cnpm-ru1s.onrender.com';
+  const defaultSocketUrl = import.meta.env.DEV
+    ? 'http://localhost:5000'
+    : 'https://dath-cnpm-ru1s.onrender.com';
+  const rawUrl = import.meta.env.VITE_SOCKET_URL || defaultSocketUrl;
   const socketUrl = rawUrl.trim().replace(/\/+$/, '');
 
   const socket = io(socketUrl, {
